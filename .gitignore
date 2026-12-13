@@ -1,0 +1,10 @@
+.venv/
+.env
+instance/
+__pycache__/
+.pytest_cache/
+.DS_Store
+frontend/node_modules/
+static/ui/
+.env.*
+!.env.example

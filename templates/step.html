@@ -1,0 +1,4 @@
+<div draggable="true" class="node">
+<label>⠿　{% if key=='draft' %}<input type="hidden" name="node" value="draft">必选 · {% else %}<input type="checkbox" name="node" value="{{key}}" {{'checked' if key in nodes}}>{% endif %} {{labels[key]}}</label>
+<button type="button" aria-label="上移{{labels[key]}}" data-shift="-1">↑</button>
+<button type="button" aria-label="下移{{labels[key]}}" data-shift="1">↓</button></div>

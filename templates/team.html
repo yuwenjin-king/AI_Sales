@@ -1,0 +1,15 @@
+{% extends 'base.html' %}{% block content %}
+<small>组织 / {{'全部团队' if g.role=='admin' else g.user.team}}</small><h1>团队管理</h1><p>{{g.plan.plan}}　·　企业席位上限 {{g.plan.seats}} 人</p>
+{% if g.role=='admin' %}
+<details><summary>＋ 添加成员</summary><form method="post">{{token()}}
+<label>姓名<input name="name" maxlength="40" required></label>
+<label>团队<input name="team" value="销售一组" maxlength="40" required></label>
+<label>角色<select name="role"><option value="sales">销售</option><option value="manager">主管（查看本组统计）</option></select></label>
+<label>邮箱<input type="email" name="email" required></label><label>登录密码<input type="password" name="password" minlength="8" maxlength="128" required></label><button>添加成员</button></form></details>
+{% endif %}
+<section class="scroll"><table><thead><tr><th>姓名 / 邮箱</th><th>团队</th><th>角色</th><th>客户</th><th>待审批</th><th>状态</th></tr></thead>
+{% for m in members %}<tr><td>{{m.name}}<br><small>{{m.email}}</small></td><td>{{m.team}}</td>
+<td>{{{'sales':'销售','manager':'主管','admin':'管理员兼销售'}[m.role]}}</td>
+<td>{{m.total}}</td><td>{{m.pending}}</td><td>{{'正常' if m.active else '停用'}}
+{% if g.role=='admin' and m.role!='admin' %}<form action="/team/{{m.id}}/toggle" method="post">{{token()}}<button>{{'停用' if m.active else '恢复'}}</button></form>{% endif %}</td></tr>{% endfor %}</table></section>
+{% endblock %}

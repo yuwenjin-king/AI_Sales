@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{g.company}}　 /　 {{'全企业' if g.role=='admin' else (g.user.team if g.role=='manager' else '我的客户')}}</small>
+<div class="bar"><h1>销售看板</h1>
+<div class="period">{% for n in [7,14,30] %}<a class="{{'selected' if days==n}}" href="?days={{n}}">{{n}} 天</a>{% endfor %}</div></div>
+<div class="stats">
+{% for label,num in [('当前客户',summary|sum(attribute='total')),('待审批',summary|sum(attribute='pending')),('已逾期',summary|sum(attribute='overdue')),('近 %d 天批准'%days,trend.values()|sum)] %}
+<div>{{label}}<strong>{{num}}</strong></div>{% endfor %}</div>
+<p><a href="/deals">查看商机金额、阶段转化和超期明细 →</a></p>
+<div class="duo graph">
+<section><h2>每日审批量</h2><small>北京时间　{{trend|first}} 至 {{trend|last}}</small>
+<div class="bars">
+{% for date,amount in trend.items() %}<div title="{{date}}　批准 {{amount}} 条">
+<b>{{amount or ''}}</b><div style="height:{{130*amount/peak}}px"></div>
+<small>{{date[5:] if loop.first or loop.last or (days==7 and loop.index%2==0) else '　'}}</small>
+</div>{% endfor %}
+</div></section>
+<section><h2>审批后的状态</h2><small>按批准日期统计，受理不代表送达</small>
+{% for status,n in statuses.items() %}<p>{{labels[status]}} <b>{{n}}</b></p><progress max="{{trend.values()|sum}}" value="{{n}}"></progress>
+{% else %}<p>这段时间没有审批记录。</p>{% endfor %}</section></div>
+<section class="scroll"><h2>当前跟进负荷</h2>
+<table><thead><tr><th>负责人</th><th>客户</th><th>待审批</th><th>其中逾期</th></tr></thead>
+{% for row in summary %}<tr><td>{{row.name}}</td><td>{{row.total}}</td><td>{{row.pending}}</td><td>{{row.overdue}}</td></tr>
+{% else %}<tr><td colspan="4">暂无客户记录</td></tr>{% endfor %}</table>
+{% if g.role!='manager' %}<p><a href="/">处理我的待办 →</a></p>{% endif %}</section>
+{% endblock %}

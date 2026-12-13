@@ -1,0 +1,67 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set crm = request.path=='/customers' %}
+
+<div class="bar"><div><small>{{g.agent.agent}}　 /　 {{today}}　 ·　 {{'真实邮件' if g.flow.live else '仅模拟发送'}}</small>
+<h1>{{'客户管理' if crm else '跟进工作台'}}</h1></div>
+<form method="post" action="/scan">{{token()}}<button {{"" if g.agent.enabled else "disabled"}}>↻　扫描到期客户</button></form></div>
+{% if not g.agent.enabled %}<p class="notice">数字员工已暂停，请联系管理员。</p>{% endif %}
+{% if crm %}
+<section><h2>导入客户</h2>
+<p>支持 UTF-8 CSV、XLSX，按邮箱去重。请使用测试数据，按模板列顺序填写，日期格式为 YYYY-MM-DD。</p>
+<form class="bar" action="/import" method="post" enctype="multipart/form-data">{{token()}}
+<a href="/static/customers.csv" download>下载模板 ↓</a>
+<input type="file" name="file" accept=".csv,.xlsx" required><button>确认导入</button></form></section>
+<h2>全部客户　{{customers|length}}</h2>
+{% for c in customers %}
+<details><summary>{{c.company}}　 {{c.contact}}　 <small>{{c.email}}</small> <span>{{'已禁联' if c.blocked else '下次跟进 '+c.due}}</span></summary>
+<p><a href="/profile/{{c.id}}">查看客户画像、策略与商机 →</a></p>
+{% if not c.blocked %}
+<form action="/customers/{{c.id}}/update" method="post">{{token()}}
+<label>沟通摘要<input name="note" value="{{c.note}}"></label>
+<label>下次跟进<input type="date" name="due" required value="{{c.due}}"></label>
+<label><input type="checkbox" name="block"> 标记拒收，停止联系（演示版不可撤销）</label>
+<button>更新并撤销待审稿</button></form>
+{% else %}<p>{{c.note}}</p>{% endif %}
+{% for m in messages if m.customer_id==c.id %}
+<hr><small>{{m.approved_at}}　{{m.approver}} 批准 · {{labels[m.status or 'simulated']}} · {{m.recipient}}</small>
+<h3>{{m.subject}}</h3><pre>{{m.body}}</pre>
+{% endfor %}</details>
+{% else %}<p>暂无客户，可下载模板后导入。</p>{% endfor %}
+{% else %}
+<div class="stats">
+{% for name,value in [('待审批',tasks|length),('已逾期',tasks|selectattr('due','lt',today)|list|length),('审批记录',messages|length),('客户总数',customers|length)] %}
+<div>{{name}}<strong>{{value}}</strong></div>{% endfor %}</div>
+<div class="grid"><section class="queue"><h2>今日跟进　<small>{{tasks|length}}</small></h2>
+{% for t in tasks %}<a href="/?task={{t.tid}}" class="{{'selected' if active.tid==t.tid}}">
+<span class="{{'late' if t.due<today}}">{{'逾期' if t.due<today else '今天'}}</span>
+<b>{{t.company}}</b><p>{{t.contact}}　·　{{t.due}}</p><small>{{t.note or '暂无沟通记录'}}</small></a>
+{% else %}<p>暂无待审批任务</p>{% endfor %}</section>
+<section>
+{% if active %}
+<span>{{active.agent_name or g.agent.agent}} · {{active.source or "本地规则"}}</span><h2>{{active.company}}　{{active.contact}}</h2>
+<p class="notice">跟进依据　{{active.note or '无摘要，请先核实需求'}}<br>约定跟进日期　{{active.due}}</p>
+<a href="/profile/{{active.id}}">查看客户画像与商机 →</a>
+{% if active.citation %}<div class="notice">引用知识 · {{active.citation}}<br>{{active.excerpt}}</div>{% endif %}
+{% if active.summary %}<p><b>{{active.summary}}</b>　{{active.recommendation}}</p>{% endif %}
+{% if g.agent.enabled %}
+<form action="/tasks/{{active.tid}}/generate" method="post" onsubmit="return confirm('将替换现有草稿，未保存的编辑会丢失。是否继续？')">
+{{token()}}<input type="hidden" name="version" value="{{active.version}}">
+<button class="secondary">✧　重新生成 · {{g.agent.model or '本地规则'}}</button>
+{% if g.agent.model %}<small>将向模型提交沟通摘要</small>{% endif %}
+</form>{% endif %}
+<form action="/tasks/{{active.tid}}/approve" method="post">
+{{token()}}<input type="hidden" name="version" value="{{active.version}}">
+{% if g.flow.live %}<p class="warning">真实邮件 · 发件人 {{g.sender or "未配置，无法投递"}}</p>{% endif %}
+<label>收件人　<b>{{active.email}}</b></label>
+<label>邮件主题<input name="subject" required value="{{active.subject}}"></label>
+<label>正文<textarea name="body" rows="7" required>{{active.body}}</textarea></label>
+<label><input type="checkbox" name="confirm" required value="yes"> 已核对收件人及最终文案{% if g.flow.live %}，确认真实发送{% endif %}</label>
+{% if g.flow.live %}
+<button name="sender" value="{{g.sender}}" {{'disabled' if not g.sender or not g.agent.enabled}}>批准并提交真实邮件</button>
+{% else %}<div class="bar"><small>仅存入客户档案，不实际投递</small><button {{"" if g.agent.enabled else "disabled"}}>批准并模拟发送　↗</button></div>{% endif %}
+</form>
+{% else %}<h2>待办已清空</h2><p>导入客户或更新跟进日期后，点击扫描到期客户。</p><a href="/customers">前往客户管理 →</a>{% endif %}
+</section></div>
+{% endif %}
+{% endblock %}

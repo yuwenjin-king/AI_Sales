@@ -1,0 +1,26 @@
+{% extends 'base.html' %}{% block content %}
+<small><a href="/workflow">跟进工作流</a>　 /　 版本 {{g.agent.revision}}</small>
+<h1>编排跟进邮件</h1>
+<form method="post">{{token()}}<input type="hidden" name="revision" value="{{g.agent.revision}}">
+<div class="duo">
+<section class="canvas">
+<h2>流程画布</h2><p>拖动卡片或用箭头排序。称呼、署名和审批固定保留。</p>
+<div class="fixed">到期扫描　→　分配数字员工</div>
+<div id="nodes">
+{% for key in nodes %}{% include 'step.html' %}{% endfor %}
+{% for key in labels if key not in nodes %}{% include 'step.html' %}{% endfor %}
+</div>
+<div class="fixed">销售审批　→　{{'提交邮件' if g.flow.live else '模拟发送'}}　→　{{g.flow.gap}} 天后回访</div>
+</section>
+<section>
+<h2>本地试跑</h2>
+<label>附加话术（启用后写入邮件）<textarea name="extra" rows="2" maxlength="300" placeholder="例如，欢迎回复您方便的时间。">{{extra}}</textarea></label>
+<label>示例沟通摘要<textarea name="sample" rows="3" maxlength="500">{{sample}}</textarea></label>
+<button class="secondary" name="action" value="preview">预览草稿</button>
+{% if g.role=='admin' %}<button name="action" value="save">发布流程</button>{% endif %}
+<p><small>试跑不调用模型、不写入任务、不发送邮件。仅企业管理员可发布。</small></p>
+{% if result %}<article id="preview"><b>{{result[0]}}</b><pre>{{result[1]}}</pre>
+<small>引用资料　{{result[2].title if result[2] else '无'}}</small></article>{% endif %}
+</section></div></form>
+<script src="/static/builder.js"></script>
+{% endblock %}

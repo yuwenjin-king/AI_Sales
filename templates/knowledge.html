@@ -1,0 +1,22 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{g.company}}　 /　 销售资料</small>
+<h1>企业知识库</h1>
+<p>沟通摘要包含关键词时，草稿会引用对应原文。优先匹配最长关键词，同长度优先使用最新添加的资料。</p>
+{% if g.role=='admin' %}
+<details><summary>＋ 新增产品说明</summary>
+<form method="post">{{token()}}
+<label>标题<input required maxlength="60" name="title" placeholder="例如，权限管理功能"></label>
+<label>匹配关键词<input required maxlength="30" name="keyword" placeholder="例如，权限"></label>
+<label>可发送给客户的原文<textarea required maxlength="500" rows="4" name="content"></textarea></label>
+<button>保存为草稿</button></form></details>
+{% endif %}
+{% for article in articles %}
+<section><span>{{'已发布' if article.published else '草稿'}}</span>
+<h2>{{article.title}}</h2><small>关键词　{{article.keyword}}</small>
+<pre>{{article.content}}</pre>
+{% if g.role=='admin' %}<form method="post" onsubmit="return confirm('发布后新生成的文案将使用该资料。下架会撤销引用它的待审稿。是否继续？')">
+{{token()}}<button class="secondary" name="id" value="{{article.id}}">{{'下架' if article.published else '发布'}}</button></form>{% endif %}
+</section>
+{% else %}<section><h2>暂无可用资料</h2><p>企业管理员可先添加产品说明，审核后发布。已生成的草稿需点击重新生成才会引用新资料。</p>
+{% if not g.user %}<a href="/login?register=1">注册企业 →</a>{% endif %}</section>{% endfor %}
+{% endblock %}

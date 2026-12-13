@@ -1,0 +1,11 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Sales · 账号</title><link rel="stylesheet" href="/static/style.css">
+{% set register=request.args.get('register') %}
+<body class="auth"><section><strong><i>↗</i> AI Sales</strong>
+<h1>{{'创建企业空间' if register else '登录企业空间'}}</h1>
+{% for m in get_flashed_messages() %}<p class="notice">{{m}}</p>{% endfor %}
+<form method="post" action="{{'/register' if register else '/login'}}"><input type="hidden" name="token" value="{{g.token}}">
+{% if register %}<label>企业名称<input name="company" required maxlength="60"></label><label>管理员姓名<input name="name" required maxlength="40"></label>{% endif %}
+<label>邮箱<input type="email" name="email" required></label><label>密码<input type="password" name="password" minlength="8" maxlength="128" placeholder="至少 8 位" required></label>
+<button>{{'注册企业' if register else '登录'}}</button></form>
+<p><a href="{{'/login' if register else '/login?register=1'}}">{{'已有账号，去登录' if register else '注册企业'}}</a>　<a href="/">返回工作台</a></p></section></body></html>

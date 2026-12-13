@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{g.company}}　 /　 {{'全企业' if g.role=='admin' else (g.user.team if g.role=='manager' else '我的客户')}}</small>
+<h1>商机与销售漏斗</h1><p>金额单位为人民币元。赢单率按赢单数占全部已结单商机的比例计算。</p>
+<div class="stats">
+<div>进行中金额（元）<strong>{{active|sum(attribute='cents')|yuan}}</strong></div>
+<div>累计赢单（元）<strong>{{won|yuan}}</strong></div>
+<div>结单赢单率<strong>{{(counts[4]*100/closed)|round(1)|string+'%' if closed else '—'}}</strong></div>
+<div><a href="?stage=late">超出预计签约日 →</a><strong>{{late|length}}</strong></div></div>
+<div class="duo graph"><section><h2>累计到达的阶段</h2><p>按商机去重，含后来输单的商机。右侧为相对上一步的转化率。</p>
+{% for i in range(5) %}<div class="funnel-line">
+<b>{{stages[i]}}</b><div><div style="width:{{counts[i]*100/(counts[0] or 1)}}%"></div></div>
+<b>{{counts[i]}} 笔</b><small>{{(counts[i]*100/counts[i-1])|round(1)|string+'%' if i and counts[i-1] else '—'}}</small>
+</div>{% endfor %}</section>
+<section><h2>待推进商机　{{active|length}}</h2>
+{% for r in active[:4] %}<p><strong>{% if r.owner==g.owner and g.role!='manager' %}<a href="/profile/{{r.customer_id}}">{{r.title}} →</a>{% else %}{{r.title}}{% endif %}</strong><br><small>{{r.company}}　·　{{stages[r.stage]}}　·　{{r.expected}}</small></p>
+{% else %}<p>暂无进行中的商机。为客户建立商机后，就可以记录从需求确认到签约的进展。</p>{% endfor %}
+{% if g.role!='manager' %}{% if customers %}<details><summary>＋ 新建商机</summary>{% include 'deal_form.html' %}</details>
+{% else %}<a href="/customers">导入客户或查看已有商机 →</a>{% endif %}{% endif %}</section></div>
+<section class="scroll"><h2>商机明细　{{rows|length}}</h2>
+<div class="filters">{% for k,label in [('all','全部'),('active','进行中'),('late','超期')] %}<a class="{{'current' if selected==k}}" href="?stage={{k}}">{{label}}</a>{% endfor %}
+{% for text in stages %}<a class="{{'current' if selected==loop.index0|string}}" href="?stage={{loop.index0}}">{{text}}</a>{% endfor %}</div>
+<table><thead><tr><th>商机 / 客户</th><th>负责人</th><th>当前阶段</th><th>金额（元）</th><th>预计签约</th></tr></thead>
+{% for r in rows %}<tr><td>{% if r.owner==g.owner and g.role!='manager' %}<a href="/profile/{{r.customer_id}}">{{r.title}} →</a>{% else %}{{r.title}}{% endif %}<br><small>{{r.company}}</small></td><td>{{r.person}}</td><td>{{stages[r.stage]}}</td><td>{{r.cents|yuan}}</td><td>{{r.expected}}{{' · 超期' if r.stage<4 and r.expected<today}}</td></tr>
+{% else %}<tr><td colspan="5">没有符合条件的商机</td></tr>{% endfor %}</table></section>
+{% endblock %}

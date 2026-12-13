@@ -1,0 +1,19 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{g.name}}　 /　 审批记录</small><h1>发件箱</h1>
+<p>渠道受理仅表示邮件服务器接收了消息，尚未确认送达。刷新页面查看最新状态。</p>
+{% for m in rows %}
+<details><summary><span>{{labels[m.status or 'simulated']}}</span><b>{{m.company}}</b>　{{m.subject}}<br>
+<small>{{m.approved_at}}　→　{{m.recipient}}</small></summary>
+{% if m.sender %}<p>发件人　{{m.sender}}<br>邮件编号　{{m.reference}}</p>{% endif %}
+<pre>{{m.body}}</pre>
+{% if m.resolution %}<small>人工处理　{{m.resolution}}</small>{% endif %}
+{% if m.status in ['queued','unknown'] %}
+<form method="post" onsubmit="return confirm('请核实邮件状态，确认操作？')">{{token()}}<input type="hidden" name="id" value="{{m.task_id}}">
+{% if m.status=='queued' %}<button name="status" value="cancelled">撤销排队</button>
+{% else %}<p class="warning">请按邮件编号向邮件服务商核实结果。核对前该客户暂停生成新任务，系统不会自动重发。</p>
+<button name="status" value="accepted">已核实受理</button> <button class="secondary" name="status" value="failed">已核实未发送</button>{% endif %}
+</form>
+{% elif m.status in ['failed','cancelled'] %}<p>请核实配置和客户信息，重新扫描后再次审批。</p>{% endif %}
+</details>
+{% else %}<section><h2>暂无审批记录</h2><a href="/">查看待办 →</a></section>{% endfor %}
+{% endblock %}

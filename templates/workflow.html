@@ -1,0 +1,28 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{g.agent.agent}}　 /　 自动化</small>
+<div class="bar"><h1>跟进工作流</h1><a class="action" href="/builder">编排与试跑 →</a></div>
+<section><span>{{'已暂停' if not g.agent.enabled else ('定时运行' if g.flow.scheduled else '手动运行')}}</span>
+<h2>到期客户跟进</h2>
+<div class="steps">
+<div><b>01　扫描客户</b><p>{{'每天 '+g.flow.at_time if g.flow.scheduled else '销售手动触发'}}，跳过禁联和处理中的客户。</p></div>
+<div><b>02　准备草稿</b><p>分析沟通摘要，按发布顺序组装邮件。</p></div>
+<div><b>03　销售审批</b><p>负责人核对收件人与最终正文，逐条批准。</p></div>
+<div><b>04　安排回访</b><p>{{'邮件受理' if g.flow.live else '模拟发送'}}后 {{g.flow.gap}} 天再次提醒。</p></div>
+</div></section>
+{% if g.role=='admin' %}
+<section><h2>执行设置</h2>
+<form method="post">{{token()}}
+<label><input type="checkbox" name="scheduled" {{'checked' if g.flow.scheduled}}> 每天自动生成待审任务</label>
+<div class="steps">
+<label>扫描时间（北京时间）<input type="time" name="at_time" required value="{{g.flow.at_time}}"></label>
+<label>回访间隔（天）<input type="number" min="1" max="90" required name="gap" value="{{g.flow.gap}}"></label>
+</div>
+<p>每日最多运行一次。当天错过时间会在服务恢复后补扫，手动扫描仍可使用。</p>
+{% if g.sender %}
+<label class="warning"><input name="live" type="checkbox" {{'checked' if g.flow.live}}> 允许销售审批后通过 {{g.sender}} 真实发送</label>
+{% else %}<p class="notice">企业编号 {{g.tenant}}　·　未绑定 SMTP 发件账号，仅可模拟发送。</p>{% endif %}
+<button>保存工作流</button></form></section>
+{% elif not g.user %}<p><a href="/login?register=1">注册企业</a> 后可设置自动扫描、回访间隔与发件渠道。</p>{% endif %}
+{% if g.role=="admin" %}<section><h2>定时运行记录</h2>
+{% for r in runs %}<p>{{r.day}}　{{r.started}}　 ·　 新增 {{r.created}} 条草稿</p>{% else %}<p>暂无定时扫描记录。此处仅记录自动执行的任务。</p>{% endfor %}
+</section>{% endif %}{% endblock %}

@@ -1,0 +1,6 @@
+*
+!*.py
+!schema.sql
+!templates/
+!static/
+!requirements.txt

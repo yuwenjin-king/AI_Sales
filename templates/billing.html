@@ -1,0 +1,31 @@
+{% extends 'base.html' %}{% block content %}
+<small>{{'平台运营' if g.operator else g.company}}　 /　 {{month}}</small><h1>订阅账单</h1>
+<div class="stats"><div>本月待收（元）<strong>{{totals.open|yuan}}</strong></div>
+<div>本月已登记收款（元）<strong>{{totals.paid|yuan}}</strong></div>
+<div>本月有效账单（元）<strong>{{(totals.open+totals.paid)|yuan}}</strong></div></div>
+<p>按账单月份汇总，作废单不计入。仅用于内部对账，不扣款、不生成税务发票。</p>
+{% if g.operator %}<section><h2>本月待出账企业</h2>
+{% for w in targets %}
+<details><summary>{{w.name}}　·　{{w.plan}}　·　{{w.seats}} 个席位</summary>
+<form method="post" onsubmit="return confirm('请确认单价和席位数。出账后金额将固定，是否继续？')">{{token()}}
+<input type="hidden" name="tenant" value="{{w.id}}"><input type="hidden" name="seats" value="{{w.seats}}">
+<input type="hidden" name="plan" value="{{w.plan}}"><input type="hidden" name="period" value="{{month}}">
+<label>每席位月价（元）<input name="price" type="number" min="0" step="0.01" max="9999999999.99" required
+ oninput="this.form.querySelector('output').textContent=(Math.round(Number(this.value)*100)*{{w.seats}}/100).toFixed(2)"></label>
+<p>整月合计　¥ <output>—</output></p><button name="action" value="issue">生成本月账单</button></form></details>
+{% else %}<p>暂无待出账企业。</p>{% endfor %}</section>
+{% else %}<p>{{g.plan.plan}}　·　{{g.plan.seats}} 席　·　按出账时的套餐席位数结算</p>{% endif %}
+<h2>账单历史</h2>
+{% for b in bills %}<details><summary><span>{{{'open':'待收款','paid':'已登记收款','void':'已作废'}[b.state]}}</span>
+#{{b.id}}　{{b.period}}　{{b.name}}　¥{{(b.price*b.seats)|yuan}}</summary>
+<p>{{b.plan}}　{{b.seats}} 席 × ¥{{b.price|yuan}}　·　{{b.issued}}</p>
+{% if b.updated %}<small>更新于 {{b.updated}}</small>{% endif %}
+{% if g.operator %}<p>出账人 #{{b.issuer}}　{% if b.operator_id %}处理人 #{{b.operator_id}}　{{b.memo}}{% endif %}</p>
+{% if b.state=='open' and b.tenant_id!=g.tenant %}
+<form method="post" onsubmit="return confirm('该操作不可撤回，请核对账单和凭据后继续。')">{{token()}}
+<input type="hidden" name="id" value="{{b.id}}">
+<label>线下收款凭据编号或作废原因<input name="memo" required maxlength="120"></label>
+<button name="action" value="paid">登记已收款</button> <button name="action" class="secondary" value="void">作废账单</button>
+</form>{% endif %}{% endif %}</details>
+{% else %}<section>暂无账单</section>{% endfor %}
+{% endblock %}

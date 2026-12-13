@@ -1,0 +1,28 @@
+{% extends 'base.html' %}{% block content %}
+<small><a href="/customers">客户管理</a>　 /　 客户画像与销售策略</small>
+<div class="bar"><h1>{{c.company}}</h1><a href="/deals">查看销售漏斗 →</a></div>
+<section><span>{{'禁止联系' if c.blocked else '跟进日 '+c.due}}</span>
+<h2>{{c.contact}}　<small>{{c.email}}</small></h2><p>沟通摘要　{{c.note or '待补充'}}</p>
+<details><summary>客户画像　{{info.industry or '补充行业'}}　{{info.scale}}</summary>
+<form method="post" action="/profile/{{c.id}}">{{token()}}
+<div class="duo"><label>行业<input name="industry" value="{{info.industry}}" maxlength="50"></label>
+<label>企业规模<input name="scale" value="{{info.scale}}" maxlength="50"></label></div>
+<label>核心需求<textarea name="needs" maxlength="500">{{info.needs}}</textarea></label>
+<label>成交阻碍<textarea name="obstacle" maxlength="300">{{info.obstacle}}</textarea></label>
+<button>保存画像</button></form></details>
+{% if info.needs %}<p>核心需求　{{info.needs}}</p>{% endif %}</section>
+<div class="duo"><section><small>内部参考　 /　 本地规则</small><h2>跟进建议 · {{topic}}</h2>
+{% for tip in tips %}<p class="notice">{{tip}}</p>{% endfor %}
+{% if insight %}<p>{{insight.source}}　{{insight.recommendation}}</p><a href="/?task={{insight.tid}}">查看待审草稿 →</a>{% endif %}
+{% if not c.blocked and (not latest or latest.stage<4) and g.agent.enabled %}
+{% if g.agent.model %}<form method="post" action="/profile/{{c.id}}/advice">{{token()}}<p>将向 {{g.agent.model}} 提交当前阶段和沟通摘要前 2000 字，仅本次展示。</p><button>生成 AI 策略</button></form>
+{% if advice %}<pre>{{advice}}</pre>{% endif %}
+{% else %}<p><small>未启用模型。管理员配置模型后可单独生成 AI 策略。</small></p>{% endif %}{% endif %}
+</section><section>
+{% set editing = latest and latest.stage<4 %}
+{% if editing %}<span>{{stages[latest.stage]}}</span><h2>{{latest.title}}</h2>{% else %}<h2>新建商机</h2>{% endif %}
+{% if editing or not c.blocked %}{% include 'deal_form.html' %}{% else %}已禁联，无法新建商机。{% endif %}</section></div>
+<section><h2>商机时间线</h2>
+{% for h in history %}<hr><small>{{h.stamp}}　{{h.actor}}　·　预计签约 {{h.expected}}</small><p><b>{{h.title}}　{{stages[h.stage]}}　¥{{h.cents|yuan}}</b></p><p>{{h.note}}</p>
+{% else %}暂未建立商机。{% endfor %}</section>
+{% endblock %}

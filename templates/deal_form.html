@@ -1,0 +1,15 @@
+<form method="post" action="/deals" class="deal-form">{{token()}}
+{% if c %}<input type="hidden" name="customer_id" value="{{c.id}}">
+{% else %}<label>客户<select name="customer_id" required>{% for item in customers %}<option value="{{item.id}}">{{item.company}}　#{{item.id}}</option>{% endfor %}</select></label>{% endif %}
+{% if editing %}
+<input type="hidden" name="id" value="{{latest.id}}"><input type="hidden" name="version" value="{{latest.version}}">
+<label>更新阶段<select name="stage">
+{% for i in [latest.stage,latest.stage+1,5] %}<option value="{{i}}">{{stages[i]}} {{'（当前）' if i==latest.stage}}</option>{% endfor %}
+</select></label>
+{% else %}<label>商机名称<input name="title" required maxlength="80" placeholder="例如，年度软件服务采购"></label>{% endif %}
+<div class="duo"><label>金额（元）<input type="number" min="0" step="0.01" max="9999999999.99" required name="amount" value="{{(latest.cents|yuan)|replace(',','') if editing}}"></label>
+<label>预计签约日期<input type="date" name="expected" required value="{{latest.expected if editing}}"></label></div>
+<label>进展记录（输单时必填原因）<textarea name="note" maxlength="300" rows="2"></textarea></label>
+<p><small>保存会撤销该客户原待审和排队邮件。赢单、输单后停止常规扫描，结单后无法修改。</small></p>
+<button>{{'保存进展' if editing else '创建商机'}}</button>
+</form>

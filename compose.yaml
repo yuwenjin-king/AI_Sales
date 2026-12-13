@@ -1,0 +1,47 @@
+name: ai-sales
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sales
+      POSTGRES_DB: sales
+      POSTGRES_PASSWORD: ${SALES_DB_PASSWORD:?set SALES_DB_PASSWORD}
+    volumes:
+      - sales_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD","pg_isready","-U","sales"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  cache:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  web:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SALES_PORT:-5090}:5088"
+    environment:
+      SALES_DB_URL: postgresql://sales:${SALES_DB_PASSWORD}@db:5432/sales
+      SALES_REDIS_URL: redis://cache:6379/0
+      SALES_SECRET: ${SALES_SECRET:?set SALES_SECRET}
+      SALES_MODEL_URL: ${SALES_MODEL_URL:-}
+      SALES_MODEL_KEY: ${SALES_MODEL_KEY:-}
+      SALES_MODELS: ${SALES_MODELS:-}
+      SALES_MODEL_PROVIDERS: ${SALES_MODEL_PROVIDERS:-}
+      SALES_BIND: 0.0.0.0
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:5088/api/v1/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+volumes:
+  sales_db:

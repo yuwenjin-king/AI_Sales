@@ -1,0 +1,29 @@
+{% extends 'base.html' %}{% block content %}
+<small>自动化 / 销售岗位</small><h1>数字员工中心</h1>
+<p>按沟通摘要分配任务。优先选择关键词最长的启用岗位，长度相同时优先最早创建的岗位。没有匹配时使用默认岗位。</p>
+{% if g.role=='admin' %}
+<details><summary>＋ 新增专员</summary>
+<form method="post" action="/specialists">{{token()}}
+<label>岗位名称<input name="name" required maxlength="40" placeholder="试用回访专员"></label>
+<label>触发关键词<input name="keyword" required maxlength="30" placeholder="试用"></label>
+<label>语气<select name="tone"><option>亲切</option><option>专业</option></select></label>
+<button>创建并启用</button></form></details>{% endif %}
+<div class="duo">
+{% for s in staff %}<section><span>{{'已暂停' if not s.enabled or not g.agent.enabled else '运行中'}}</span>
+<h2>{{s.name}}</h2><p>匹配「{{s.keyword}}」　·　{{s.tone}}{% if g.role=="admin" %}　·　待审批 {{s.pending}}{% endif %}</p>
+{% if g.role=='admin' %}<form method="post" action="/specialists">{{token()}}<button class="secondary" name="id" value="{{s.id}}">{{'暂停分配' if s.enabled else '恢复分配'}}</button></form>{% endif %}</section>{% endfor %}
+</div><h2>默认岗位与全局设置</h2>
+
+<section><span>{{'运行中' if g.agent.enabled else '已暂停'}}</span><h2>{{g.agent.agent}}　<small>v{{g.agent.revision}}</small></h2>
+<p>扫描到期客户，分析沟通摘要，生成跟进建议。每封消息由负责人核对并批准，{{"通过真实邮件渠道发送" if g.flow.live else "仅模拟发送"}}。</p>
+{% if g.role=='admin' %}
+<form method="post">{{token()}}
+<label>岗位名称<input name="agent" value="{{g.agent.agent}}" maxlength="40" required></label>
+<label>沟通语气<select name="tone">{% for tone in ['专业','亲切'] %}<option {{'selected' if g.agent.tone==tone}}>{{tone}}</option>{% endfor %}</select></label>
+<label>手动生成方式<select name="model"><option value="">本地规则</option>{% for m in models %}<option {{'selected' if g.agent.model==m}}>{{m}}</option>{% endfor %}</select></label>
+<p class="notice">{{'选择外部模型后，手动生成会提交最多 2000 字的沟通摘要，请先确认内容适合共享。' if models else '未配置模型服务。可在服务器设置 SALES_MODEL_URL 和 SALES_MODELS 后重启。'}}</p>
+<label><input type="checkbox" name="enabled" {{'checked' if g.agent.enabled}}> 全局启用扫描、生成与审批</label><button>保存配置</button>
+</form>
+{% else %}<p>语气　{{g.agent.tone}}　　生成方式　{{g.agent.model or '本地规则'}}</p>
+{% if not g.user %}<a href="/login?register=1">注册企业后可配置岗位 →</a>{% else %}请联系企业管理员调整配置。{% endif %}{% endif %}</section>
+{% endblock %}

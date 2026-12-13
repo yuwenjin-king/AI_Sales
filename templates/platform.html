@@ -1,0 +1,16 @@
+{% extends 'base.html' %}{% block content %}
+<small>平台运营　 /　 企业订阅</small><h1>企业与席位</h1><p><a href="/billing">管理月度账单 →</a></p>
+<p>仅展示注册企业的汇总用量。席位用量按启用账号计数，月账单按套餐席位上限出账。暂停会阻止业务访问、定时扫描和排队发送。</p>
+{% for w in rows %}
+<details><summary><span>{{'暂停' if w.paused else '正常'}}</span>
+<b>#{{w.id}}　{{w.name}}</b>　{{w.plan}}　·　席位 {{w.used}} / {{w.seats}}　·　累计批准 {{w.approvals}} 条</summary>
+{% if w.id!=g.tenant %}
+<form method="post">{{token()}}<input type="hidden" name="tenant" value="{{w.id}}">
+<label>套餐<select name="plan">{% for plan in ['试用版','团队版','企业版'] %}<option {{'selected' if plan==w.plan}}>{{plan}}</option>{% endfor %}</select></label>
+<label>席位上限<input name="seats" type="number" required value="{{w.seats}}" min="{{[w.used,1]|max}}" max="10000"></label>
+<label><input type="checkbox" name="paused" {{'checked' if w.paused}}> 暂停企业服务</label>
+<label>变更原因<input required name="reason" maxlength="160"></label><button>确认变更</button>
+</form>{% else %}<p>禁止修改运营账号所在企业。</p>{% endif %}</details>{% endfor %}
+<section><h2>最近 30 条操作</h2><small>套餐 / 席位 / 暂停标记（1 为暂停）</small>
+{% for e in logs %}<p>{{e.changed_at}}　操作员 #{{e.operator_id}}　企业 #{{e.tenant_id}}<br>{{e.previous}} → {{e.current}}　{{e.reason}}</p>
+{% else %}<p>暂无操作</p>{% endfor %}</section>{% endblock %}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Sales · {{g.company}}</title>
+<link rel="stylesheet" href="/static/style.css">
+{% macro token() %}<input type="hidden" name="token" value="{{g.token}}">{% endmacro %}
+{% macro link(path,icon,text) %}<a href="{{path}}" class="{{'on' if request.path==path}}"><em>{{icon}}</em>{{text}}</a>{% endmacro %}
+<body>
+<aside>
+<strong><i>↗</i> AI Sales</strong>
+<div class="org">{{g.company}}<small>{{'演示空间' if not g.user else g.user.team}}</small></div>
+<nav>
+{{link('/studio/','◈','新版工作台')}}
+{{link('/dashboard','▥','销售看板')}}
+{% if g.role!='manager' %}{{link('/','◫','跟进工作台')}}{{link('/customers','◎','客户管理')}}{% endif %}
+{{link('/deals','◇','商机与漏斗')}}
+{{link('/agent','✧','数字员工中心')}}
+{{link('/workflow','≋','工作流')}}
+{{link('/knowledge','▤','知识库')}}
+{% if g.role!='manager' %}{{link('/outbox','✉','发件箱')}}{% endif %}
+{% if g.role in ['manager','admin'] %}{{link('/team','♧','团队管理')}}{% endif %}
+{% if g.operator %}{{link('/platform','⚙','平台运营')}}{% endif %}
+{% if g.operator or g.role=='admin' %}{{link('/billing','▧','订阅账单')}}{% endif %}
+</nav>
+<footer>
+<b>{{g.name}}</b>　<small>{{{'admin':'管理员兼销售','sales':'销售','manager':'主管','demo':'演示销售'}[g.role]}}</small>
+{% if g.user %}<form action="/logout" method="post">{{token()}}<button class="plain">退出登录</button></form>
+{% else %}<form action="/switch" method="post">{{token()}}<button class="plain">⇄ 切换演示企业</button></form>
+<a href="/login">登录</a>　<a href="/login?register=1">注册企业 ↗</a>{% endif %}
+</footer></aside>
+<main>
+{% for message in get_flashed_messages() %}<p class="notice">{{message}}</p>{% endfor %}
+{% block content %}{% endblock %}
+</main></body></html>
