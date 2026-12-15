@@ -1,6 +1,15 @@
 *
-!*.py
-!schema.sql
+!ai_sales/
+ai_sales/**/__pycache__/
+!migrations/
+migrations/**/__pycache__/
+!alembic.ini
+!pyproject.toml
+!app.py
+!worker.py
 !templates/
 !static/
+static/ui/
 !requirements.txt
+!frontend/
+frontend/node_modules/

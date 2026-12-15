@@ -1,7 +1,46 @@
 name: ai-sales
+
+# Settings shared by the web and worker processes.
+x-sales-env: &sales-env
+  SALES_ENV: production
+  SALES_DB_URL: postgresql://sales:${SALES_DB_PASSWORD}@db:5432/sales
+  SALES_REDIS_URL: redis://cache:6379/0
+  SALES_SECRET: ${SALES_SECRET:?set SALES_SECRET}
+  SALES_ENC_KEY: ${SALES_ENC_KEY:?set SALES_ENC_KEY}
+  SALES_ENC_KEYS_PREVIOUS: ${SALES_ENC_KEYS_PREVIOUS:-}
+  SALES_DEMO: ${SALES_DEMO:-0}
+  SALES_ALLOW_SELF_REGISTER: ${SALES_ALLOW_SELF_REGISTER:-1}
+  SALES_OPENAPI_ENABLED: ${SALES_OPENAPI_ENABLED:-0}
+  SALES_PUBLIC_BASE_URL: ${SALES_PUBLIC_BASE_URL:-http://127.0.0.1:5090}
+  SALES_UNSUBSCRIBE_MAILTO: ${SALES_UNSUBSCRIBE_MAILTO:-}
+  SALES_BOUNCE_WEBHOOK_SECRET: ${SALES_BOUNCE_WEBHOOK_SECRET:-}
+  SALES_MODEL_URL: ${SALES_MODEL_URL:-}
+  SALES_MODEL_KEY: ${SALES_MODEL_KEY:-}
+  SALES_MODELS: ${SALES_MODELS:-}
+  SALES_MODEL_PROVIDERS: ${SALES_MODEL_PROVIDERS:-}
+  SALES_SMTP_TENANT: ${SALES_SMTP_TENANT:-}
+  SALES_SMTP_HOST: ${SALES_SMTP_HOST:-}
+  SALES_SMTP_PORT: ${SALES_SMTP_PORT:-465}
+  SALES_SMTP_FROM: ${SALES_SMTP_FROM:-}
+  SALES_SMTP_USER: ${SALES_SMTP_USER:-}
+  SALES_SMTP_PASSWORD: ${SALES_SMTP_PASSWORD:-}
+  SALES_LOG_LEVEL: ${SALES_LOG_LEVEL:-INFO}
+  SALES_LOG_FORMAT: ${SALES_LOG_FORMAT:-json}
+  SALES_METRICS_ENABLED: ${SALES_METRICS_ENABLED:-1}
+  SALES_METRICS_TOKEN: ${SALES_METRICS_TOKEN:-}
+  SALES_CIRCUIT_FAIL_THRESHOLD: ${SALES_CIRCUIT_FAIL_THRESHOLD:-5}
+  SALES_CIRCUIT_COOLDOWN_SECONDS: ${SALES_CIRCUIT_COOLDOWN_SECONDS:-30}
+
+x-sales-depends: &sales-depends
+  db:
+    condition: service_healthy
+  cache:
+    condition: service_healthy
+
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: sales
       POSTGRES_DB: sales
@@ -15,33 +54,59 @@ services:
       retries: 20
   cache:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD","redis-cli","ping"]
       interval: 3s
       timeout: 4s
       retries: 20
-  web:
+  migrate:
     build: .
+    image: ai-sales:local
+    restart: "no"
+    command: ["python", "-m", "ai_sales.cli", "migrate"]
+    depends_on: *sales-depends
+    environment: *sales-env
+  web:
+    image: ai-sales:local
+    restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
-      cache:
-        condition: service_healthy
+      <<: *sales-depends
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${SALES_PORT:-5090}:5088"
     environment:
-      SALES_DB_URL: postgresql://sales:${SALES_DB_PASSWORD}@db:5432/sales
-      SALES_REDIS_URL: redis://cache:6379/0
-      SALES_SECRET: ${SALES_SECRET:?set SALES_SECRET}
-      SALES_MODEL_URL: ${SALES_MODEL_URL:-}
-      SALES_MODEL_KEY: ${SALES_MODEL_KEY:-}
-      SALES_MODELS: ${SALES_MODELS:-}
-      SALES_MODEL_PROVIDERS: ${SALES_MODEL_PROVIDERS:-}
-      SALES_BIND: 0.0.0.0
+      <<: *sales-env
+      SALES_AUTO_MIGRATE: "0"
+      SALES_WEB_WORKERS: ${SALES_WEB_WORKERS:-4}
+      # Aggregate Prometheus metrics across all Uvicorn workers in this container.
+      PROMETHEUS_MULTIPROC_DIR: ${PROMETHEUS_MULTIPROC_DIR:-/tmp/prometheus-metrics}
+      # Set to 1 when a TLS-terminating proxy sits in front and forwards X-Forwarded-*.
+      SALES_TRUSTED_PROXIES: ${SALES_TRUSTED_PROXIES:-0}
+      SALES_FORWARDED_ALLOW_IPS: ${SALES_FORWARDED_ALLOW_IPS:-127.0.0.1}
+      # Browsers only send Secure cookies over HTTPS (or http://localhost).
+      SALES_COOKIE_SECURE: ${SALES_COOKIE_SECURE:-1}
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:5088/api/v1/health')"]
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:5088/api/v1/readyz')"]
       interval: 5s
       timeout: 3s
       retries: 15
+  worker:
+    image: ai-sales:local
+    restart: unless-stopped
+    # Supports horizontal scaling via Celery or single-process polling via `python worker.py`.
+    # The rm keeps the Prometheus multiprocess dir fresh across container restarts.
+    command: ["sh", "-c", "rm -rf /tmp/prometheus-metrics; mkdir -p /tmp/prometheus-metrics; exec python worker.py"]
+    depends_on:
+      <<: *sales-depends
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *sales-env
+      SALES_AUTO_MIGRATE: "0"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-metrics
+    stop_grace_period: 60s
+
 volumes:
   sales_db:
