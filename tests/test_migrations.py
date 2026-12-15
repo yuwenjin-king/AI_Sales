@@ -1,0 +1,116 @@
+"""Migration tests: in-place upgrade of pre-Alembic (v0.3-v0.8) SQLite databases."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from ai_sales.app import create_app
+from ai_sales.config import load_settings
+from ai_sales.db import create_db_engine, run_migrations
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect, text
+
+# Minimal v0.7-era schema: same table names as today, but workspace lacks the
+# timezone / monthly_token_limit columns and there is no alembic_version.
+LEGACY_SCHEMA = """
+CREATE TABLE workspace (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+ agent TEXT NOT NULL DEFAULT '销售跟进专员', tone TEXT NOT NULL DEFAULT '专业',
+ enabled INTEGER NOT NULL DEFAULT 1, model TEXT NOT NULL DEFAULT '',
+ revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE member (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES workspace(id),
+ email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL,
+ role TEXT NOT NULL, team TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ epoch INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE customer (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, owner TEXT NOT NULL,
+ company TEXT NOT NULL, contact TEXT NOT NULL, email TEXT NOT NULL,
+ due TEXT, note TEXT NOT NULL, blocked INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(tenant_id,email), UNIQUE(tenant_id,id)
+);
+CREATE TABLE task (
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, customer_id INTEGER NOT NULL,
+ subject TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+ state TEXT NOT NULL, UNIQUE(tenant_id,id)
+);
+CREATE UNIQUE INDEX one_pending ON task(tenant_id,customer_id) WHERE state='pending';
+"""
+
+LEGACY_ROWS = """
+INSERT INTO workspace(id,name) VALUES(1,'云帆科技');
+INSERT INTO member(id,tenant_id,email,name,password_hash,role,team)
+ VALUES(1,1,'founder@example.org','创始人','scrypt:32768:8:1$abc$def','admin','销售一组');
+INSERT INTO customer(id,tenant_id,owner,company,contact,email,due,note,blocked)
+ VALUES(1,1,'founder@example.org','远山科技','陈经理','a@example.com','2026-12-01','演示',0);
+INSERT INTO task(id,tenant_id,customer_id,subject,body,version,state)
+ VALUES(1,1,1,'主题','正文',1,'pending');
+"""
+
+
+def _build_legacy(path, *, with_empty_version_table=False):
+    conn = sqlite3.connect(path)
+    conn.executescript(LEGACY_SCHEMA)
+    conn.executescript(LEGACY_ROWS)
+    if with_empty_version_table:
+        conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+    conn.commit()
+    conn.close()
+
+
+def test_legacy_sqlite_upgrades_in_place(tmp_path):
+    db = tmp_path / "legacy.db"
+    _build_legacy(db)
+
+    engine = create_db_engine(load_settings(), db)
+    run_migrations(engine)
+    inspector = inspect(engine)
+
+    # Versioned at head, schema complete, rows preserved and backfilled.
+    with engine.connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        rows = conn.execute(text("SELECT company, owner FROM customer")).fetchall()
+        tz = conn.execute(text("SELECT timezone, monthly_token_limit FROM workspace WHERE id=1")).first()
+    assert version == "0005_webhook_delivery_queue"
+    assert rows == [("远山科技", "founder@example.org")]
+    assert tuple(tz) == ("Asia/Shanghai", 0)
+    assert inspector.has_table("api_token")
+    assert inspector.has_table("webhook_delivery")
+    engine.dispose()
+
+    # The upgraded database boots the current application.
+    app = create_app(db, testing=True)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/").status_code == 200
+    assert client.get("/api/v1/workspace").status_code == 200
+
+
+def test_legacy_upgrade_handles_empty_version_table(tmp_path):
+    """A partially-migrated db (alembic_version table with zero rows) upgrades too."""
+    db = tmp_path / "legacy_empty_version.db"
+    _build_legacy(db, with_empty_version_table=True)
+
+    engine = create_db_engine(load_settings(), db)
+    run_migrations(engine)  # must not raise "table already exists"
+    with engine.connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    assert version == "0005_webhook_delivery_queue"
+    engine.dispose()
+
+
+def test_versioned_database_skips_legacy_path(tmp_path):
+    """A database already stamped by the normal chain is left to Alembic alone."""
+    db = tmp_path / "fresh.db"
+    engine = create_db_engine(load_settings(), db)
+    run_migrations(engine)
+    with engine.connect() as conn:
+        before = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert before  # stamped by the chain itself
+    # Running migrations again (second boot) is a no-op that keeps data.
+    run_migrations(engine)
+    with engine.connect() as conn:
+        after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    assert after == before
+    engine.dispose()

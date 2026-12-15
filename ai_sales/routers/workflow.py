@@ -1,0 +1,769 @@
+"""Digital employees, specialists, workflows, knowledge base, outbox, dashboard, builder, and platform ops."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import timedelta
+from typing import Any
+
+import requests
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import and_, case, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
+from starlette.datastructures import FormData
+
+from ai_sales.core.context import (
+    RequestContext,
+    form_bool,
+    form_int,
+    form_str,
+    get_ctx,
+    get_subscription,
+    require_csrf,
+    require_operator,
+    require_roles,
+    require_sales_member,
+)
+from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from ai_sales.core.responses import pagination_meta, present, redirect_or_json
+from ai_sales.core.session import flash
+from ai_sales.core.time import (
+    day_bounds_utc,
+    format_local,
+    local_now,
+    today_iso,
+    tz_for,
+    utc_now,
+    valid_timezone,
+)
+from ai_sales.db import upsert
+from ai_sales.db.tables import (
+    article,
+    assignment,
+    branch_rule,
+    citation,
+    customer,
+    delivery,
+    flow,
+    insight,
+    member,
+    message,
+    operation,
+    pipeline,
+    run,
+    specialist,
+    subscription,
+    task,
+    workspace,
+)
+from ai_sales.schemas import ProgramResponse
+from ai_sales.services.ai.assistant import generate
+from ai_sales.services.ai.gateway import models
+from ai_sales.services.audit import record_audit_ctx
+from ai_sales.services.common import CONDITIONS, NODES, cite, invalidate_workspace
+from ai_sales.services.delivery import finish
+from ai_sales.services.workflow import (
+    assemble,
+    branch,
+    get_pipeline,
+    parse_nodes,
+    plan,
+    preview,
+    record,
+    simulate,
+    validate_branch,
+)
+
+router = APIRouter(tags=["Workflow & Operations"])
+
+_TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
+# --- Digital employee & specialists ------------------------------------------
+
+
+@router.get("/agent", include_in_schema=False)
+@router.get("/api/v1/agent")
+def agent_get(ctx: RequestContext = Depends(get_ctx)):
+    available = models(ctx) if ctx.user else []
+    staff = (
+        ctx.conn.execute(
+            select(specialist, func.count(task.c.id).label("pending"))
+            .select_from(
+                specialist.outerjoin(assignment, assignment.c.specialist_id == specialist.c.id).outerjoin(
+                    task,
+                    and_(task.c.id == assignment.c.task_id, task.c.state == "pending"),
+                )
+            )
+            .where(specialist.c.tenant_id == ctx.tenant)
+            .group_by(specialist.c.id)
+            .order_by(func.length(specialist.c.keyword).desc(), specialist.c.id.asc())
+        )
+        .mappings()
+        .all()
+    )
+    return present(ctx, "agent.html", models=available, staff=staff)
+
+
+@router.post("/agent", include_in_schema=False)
+@router.post("/api/v1/agent")
+def agent_post(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    available = models(ctx) if ctx.user else []
+    name = form_str(form, "agent")
+    tone = form_str(form, "tone")
+    model = form_str(form, "model", default="", strip=False)
+    tz_val = form_str(form, "timezone", default=ctx.timezone)
+    if (
+        not 0 < len(name) <= 40
+        or tone not in ("专业", "亲切")
+        or model not in ["", *available]
+        or not valid_timezone(tz_val)
+    ):
+        raise BadRequestError()
+
+    with ctx.write_tx() as conn:
+        conn.execute(
+            update(workspace)
+            .where(workspace.c.id == ctx.tenant)
+            .values(
+                agent=name,
+                tone=tone,
+                model=model,
+                enabled=int(form_bool(form, "enabled")),
+                timezone=tz_val,
+                revision=workspace.c.revision + 1,
+            )
+        )
+        conn.execute(
+            update(task)
+            .where(task.c.tenant_id == ctx.tenant, task.c.state == "pending")
+            .values(version=task.c.version + 1)
+        )
+        record_audit_ctx(
+            ctx,
+            conn,
+            "agent_update",
+            resource=f"workspace:{ctx.tenant}",
+            detail=f"enabled={int(form_bool(form, 'enabled'))} model={model or 'local'} tz={tz_val}",
+        )
+    flash(ctx.request, "设置已更新。已有草稿保留，重新生成后应用新配置。")
+    return redirect_or_json(ctx, "/agent")
+
+
+@router.post("/specialists", include_in_schema=False)
+@router.post("/api/v1/specialists")
+def specialists_post(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    try:
+        with ctx.write_tx() as conn:
+            if "id" in form:
+                sid = form_int(form, "id")
+                result = conn.execute(
+                    update(specialist)
+                    .where(specialist.c.id == sid, specialist.c.tenant_id == ctx.tenant)
+                    .values(enabled=1 - specialist.c.enabled)
+                )
+                if not result.rowcount:
+                    raise NotFoundError()
+            else:
+                name = form_str(form, "name")
+                keyword = form_str(form, "keyword")
+                tone = form_str(form, "tone")
+                if (
+                    not 0 < len(name) <= 40
+                    or not 0 < len(keyword) <= 30
+                    or tone not in ("亲切", "专业")
+                    or name == ctx.agent["agent"]
+                ):
+                    raise BadRequestError()
+                conn.execute(
+                    insert(specialist).values(tenant_id=ctx.tenant, name=name, keyword=keyword, tone=tone)
+                )
+            invalidate_workspace(conn, ctx.tenant)
+        flash(ctx.request, "已更新分工。新任务或重新生成的草稿将采用新规则。")
+    except IntegrityError:
+        flash(ctx.request, "岗位名称或关键词已使用。")
+    return redirect_or_json(ctx, "/agent")
+
+
+@router.post("/tasks/{tid}/generate", include_in_schema=False)
+@router.post("/api/v1/tasks/{tid}/generate")
+def regenerate_task(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    row = (
+        ctx.conn.execute(
+            select(customer, task.c.version)
+            .select_from(
+                task.join(
+                    customer,
+                    and_(customer.c.tenant_id == task.c.tenant_id, task.c.customer_id == customer.c.id),
+                )
+            )
+            .where(
+                task.c.id == tid,
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                customer.c.blocked == 0,
+                task.c.state == "pending",
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if not row:
+        raise NotFoundError()
+    version = form_int(form, "version")
+    if version != row["version"] or not ctx.agent["enabled"]:
+        raise ConflictError()
+
+    row_dict = dict(row)
+    program = plan(ctx.conn, ctx.agent, row_dict)
+    agent_with_tone = {**ctx.agent, "tone": program[0][2]}
+    try:
+        subject, body, summary, step = generate(ctx, row_dict, ctx.name, agent_with_tone)
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+        flash(ctx.request, "生成失败，已保留原稿。请检查模型设置或手动编辑。")
+        return redirect_or_json(ctx, f"/?task={tid}")
+
+    with ctx.write_tx() as conn:
+        expected_epoch = (
+            ctx.user["epoch"]
+            if getattr(ctx.request.state, "api_token_auth", False) and ctx.user
+            else ctx.request.session.get("epoch")
+        )
+        if (
+            ctx.user
+            and not conn.execute(
+                select(member.c.id).where(
+                    member.c.id == ctx.user["id"],
+                    member.c.epoch == expected_epoch,
+                    member.c.active == 1,
+                )
+            ).first()
+        ):
+            raise ForbiddenError()
+        source = ctx.agent["model"] or "本地规则"
+        assembled_body, art, steps = assemble(conn, ctx.tenant, row_dict["note"], body, program, source)
+        changed = conn.execute(
+            update(task)
+            .where(
+                task.c.tenant_id == ctx.tenant,
+                task.c.id == tid,
+                task.c.version == version,
+                task.c.state == "pending",
+            )
+            .values(subject=subject, body=assembled_body, version=task.c.version + 1)
+        )
+        if not changed.rowcount:
+            raise ConflictError()
+        record(conn, ctx.tenant, tid, int(version) + 1, program, steps)  # type: ignore[arg-type]
+        cite(conn, tid, art)
+        conn.execute(
+            upsert(
+                conn,
+                insight,
+                {"task_id": tid, "source": source, "summary": summary, "recommendation": step},
+                index_elements=["task_id"],
+                update_cols=["source", "summary", "recommendation"],
+            )
+        )
+    return redirect_or_json(ctx, f"/?task={tid}")
+
+
+# --- Workflow & Branch Program -----------------------------------------------
+
+
+@router.get("/workflow", include_in_schema=False)
+@router.get("/api/v1/workflow")
+def workflow_get(ctx: RequestContext = Depends(get_ctx)):
+    runs = (
+        ctx.conn.execute(
+            select(run).where(run.c.tenant_id == ctx.tenant).order_by(run.c.day.desc()).limit(10)
+        )
+        .mappings()
+        .all()
+    )
+    return present(ctx, "workflow.html", runs=runs)
+
+
+@router.post("/workflow", include_in_schema=False)
+@router.post("/api/v1/workflow")
+def workflow_post(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    at_time = form_str(form, "at_time")
+    gap = form_int(form, "gap")
+    live = form_bool(form, "live")
+    tz_val = form_str(form, "timezone", default=ctx.timezone)
+    if (
+        not _TIME_RE.fullmatch(at_time)
+        or not gap
+        or not 1 <= gap <= 90
+        or (live and not ctx.sender)
+        or not valid_timezone(tz_val)
+    ):
+        raise BadRequestError()
+
+    with ctx.write_tx() as conn:
+        conn.execute(
+            upsert(
+                conn,
+                flow,
+                {
+                    "tenant_id": ctx.tenant,
+                    "scheduled": int(form_bool(form, "scheduled")),
+                    "at_time": at_time,
+                    "gap": gap,
+                    "live": int(live),
+                },
+                index_elements=["tenant_id"],
+                update_cols=["scheduled", "at_time", "gap", "live"],
+            )
+        )
+        if tz_val != ctx.timezone:
+            conn.execute(update(workspace).where(workspace.c.id == ctx.tenant).values(timezone=tz_val))
+        invalidate_workspace(conn, ctx.tenant)
+        record_audit_ctx(
+            ctx,
+            conn,
+            "workflow_update",
+            resource=f"workspace:{ctx.tenant}",
+            detail=f"scheduled={int(form_bool(form, 'scheduled'))} at={at_time} gap={gap} live={int(live)}",
+        )
+    flash(ctx.request, "流程已更新，未提交的旧审批将被拦截。")
+    return redirect_or_json(ctx, "/workflow")
+
+
+@router.get("/api/v1/program", response_model=ProgramResponse)
+def program_get(ctx: RequestContext = Depends(get_ctx)):
+    return {"config": branch(ctx.conn, ctx.tenant), "conditions": CONDITIONS}
+
+
+@router.post("/api/v1/program")
+def program_post(
+    ctx: RequestContext = Depends(get_ctx),
+    form: FormData = Depends(require_csrf),
+) -> dict[str, Any]:
+    try:
+        cfg = validate_branch(json.loads(form_str(form, "config")))
+    except (ValueError, TypeError) as exc:
+        raise BadRequestError("检查分支条件和节点。每条路径必须包含一个正文，话术节点需要填写内容。") from exc
+
+    action = form_str(form, "action", default="")
+    if action == "preview":
+        sample_customer = {
+            "note": form_str(form, "sample", default="", strip=False)[:500],
+            "contact": "王经理",
+            "company": "示例公司",
+            "due": "2000-01-01" if form_str(form, "late", default="") == "yes" else today_iso(ctx.timezone),
+        }
+        return simulate(ctx.conn, ctx.agent, sample_customer, cfg)
+
+    if ctx.role != "admin":
+        raise ForbiddenError()
+    if action != "publish" or form_int(form, "revision") != ctx.agent["revision"]:
+        raise ConflictError("版本已变化，请刷新后重新编排")
+
+    with ctx.write_tx() as conn:
+        conn.execute(
+            upsert(
+                conn,
+                branch_rule,
+                {"tenant_id": ctx.tenant, "definition": json.dumps(cfg, ensure_ascii=False)},
+                index_elements=["tenant_id"],
+                update_cols=["definition"],
+            )
+        )
+        invalidate_workspace(conn, ctx.tenant)
+    return {"message": "流程已发布，新建和重新生成的草稿将按新流程执行。"}
+
+
+# --- Knowledge Base ----------------------------------------------------------
+
+
+@router.get("/knowledge", include_in_schema=False)
+@router.get("/api/v1/knowledge")
+def knowledge_get(ctx: RequestContext = Depends(get_ctx)):
+    stmt = select(article).where(article.c.tenant_id == ctx.tenant)
+    if ctx.role != "admin":
+        stmt = stmt.where(article.c.published == 1)
+    rows = ctx.conn.execute(stmt.order_by(article.c.id.desc())).mappings().all()
+    return present(ctx, "knowledge.html", articles=rows)
+
+
+@router.post("/knowledge", include_in_schema=False)
+@router.post("/api/v1/knowledge")
+def knowledge_post(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    with ctx.write_tx() as conn:
+        if "id" in form:
+            aid = form_int(form, "id")
+            result = conn.execute(
+                update(article)
+                .where(article.c.tenant_id == ctx.tenant, article.c.id == aid)
+                .values(published=1 - article.c.published)
+            )
+            if not result.rowcount:
+                raise NotFoundError()
+            cited_tasks = select(citation.c.task_id).where(citation.c.article_id == aid)
+            conn.execute(
+                update(task)
+                .where(task.c.tenant_id == ctx.tenant, task.c.state == "pending", task.c.id.in_(cited_tasks))
+                .values(state="cancelled")
+            )
+            invalidate_workspace(conn, ctx.tenant)
+        else:
+            title = form_str(form, "title")
+            keyword = form_str(form, "keyword")
+            content = form_str(form, "content")
+            if not (0 < len(title) <= 60 and 0 < len(keyword) <= 30 and 0 < len(content) <= 500):
+                raise BadRequestError()
+            conn.execute(
+                insert(article).values(tenant_id=ctx.tenant, title=title, keyword=keyword, content=content)
+            )
+    return redirect_or_json(ctx, "/knowledge")
+
+
+# --- Outbox ------------------------------------------------------------------
+
+
+def _outbox_base_stmt(ctx: RequestContext):
+    return (
+        select(
+            message,
+            task.c.customer_id,
+            customer.c.company,
+            delivery.c.status,
+            delivery.c.gap,
+            delivery.c.reference,
+            delivery.c.sender,
+            delivery.c.resolution,
+        )
+        .select_from(
+            message.join(task, task.c.id == message.c.task_id)
+            .join(customer, customer.c.id == task.c.customer_id)
+            .outerjoin(delivery, delivery.c.task_id == task.c.id)
+        )
+        .where(message.c.tenant_id == ctx.tenant, message.c.approver == ctx.owner)
+    )
+
+
+@router.get("/outbox", include_in_schema=False)
+@router.get("/api/v1/outbox")
+def outbox_get(
+    ctx: RequestContext = Depends(require_sales_member),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+):
+    offset = (page - 1) * page_size
+    total = int(
+        ctx.conn.execute(
+            select(func.count())
+            .select_from(message)
+            .where(message.c.tenant_id == ctx.tenant, message.c.approver == ctx.owner)
+        ).scalar()
+        or 0
+    )
+    rows = (
+        ctx.conn.execute(_outbox_base_stmt(ctx).order_by(message.c.id.desc()).limit(page_size).offset(offset))
+        .mappings()
+        .all()
+    )
+    return present(
+        ctx,
+        "outbox.html",
+        rows=rows,
+        pagination=pagination_meta(page=page, page_size=page_size, total=total),
+    )
+
+
+@router.post("/outbox", include_in_schema=False)
+@router.post("/api/v1/outbox")
+def outbox_post(
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    tid = form_int(form, "id")
+    status = form_str(form, "status")
+    with ctx.write_tx() as conn:
+        row = conn.execute(_outbox_base_stmt(ctx).where(task.c.id == tid)).mappings().first()
+        if not row or (row["status"], status) not in {
+            ("unknown", "accepted"),
+            ("unknown", "failed"),
+            ("queued", "cancelled"),
+        }:
+            raise ConflictError()
+        now_utc = utc_now()
+        resolution = f"{ctx.owner} · {format_local(now_utc, ctx.timezone)}"
+        finish(conn, dict(row), status, now_utc, resolution, tz_name=ctx.timezone)
+    return redirect_or_json(ctx, "/outbox")
+
+
+# --- Legacy SSR Builder ------------------------------------------------------
+
+
+@router.get("/builder", include_in_schema=False)
+def builder_get(ctx: RequestContext = Depends(get_ctx)):
+    if ctx.conn.execute(select(branch_rule.c.tenant_id).where(branch_rule.c.tenant_id == ctx.tenant)).first():
+        return redirect_or_json(ctx, "/studio/#program")
+    nodes, extra = get_pipeline(ctx.conn, ctx.tenant)
+    sample = "想预约一次产品演示，重点看权限管理。"
+    return present(ctx, "builder.html", nodes=nodes, labels=NODES, extra=extra, sample=sample, result=None)
+
+
+@router.post("/builder", include_in_schema=False)
+def builder_post(
+    ctx: RequestContext = Depends(get_ctx),
+    form: FormData = Depends(require_csrf),
+):
+    if ctx.conn.execute(select(branch_rule.c.tenant_id).where(branch_rule.c.tenant_id == ctx.tenant)).first():
+        return redirect_or_json(ctx, "/studio/#program")
+    try:
+        nodes, extra = parse_nodes(form)
+    except ValueError as exc:
+        raise BadRequestError("需保留一个跟进正文，节点不可重复，附加话术不能为空。") from exc
+
+    sample = form_str(form, "sample", default="", strip=False)[:500]
+    if form_str(form, "action", default="") == "save":
+        if ctx.role != "admin":
+            raise ForbiddenError()
+        if form_int(form, "revision") != ctx.agent["revision"]:
+            raise ConflictError("配置已更新，请刷新后重新编排")
+        with ctx.write_tx() as conn:
+            conn.execute(
+                upsert(
+                    conn,
+                    pipeline,
+                    {"tenant_id": ctx.tenant, "nodes": ",".join(nodes), "extra": extra},
+                    index_elements=["tenant_id"],
+                    update_cols=["nodes", "extra"],
+                )
+            )
+            invalidate_workspace(conn, ctx.tenant)
+        flash(ctx.request, "已发布，新草稿将使用此顺序。旧草稿可手动重新生成。")
+        return redirect_or_json(ctx, "/builder")
+
+    result = preview(ctx.conn, ctx.agent, sample, (nodes, extra))
+    return present(ctx, "builder.html", nodes=nodes, labels=NODES, extra=extra, sample=sample, result=result)
+
+
+# --- Dashboard ---------------------------------------------------------------
+
+
+@router.get("/dashboard", include_in_schema=False)
+@router.get("/api/v1/dashboard")
+def dashboard(
+    ctx: RequestContext = Depends(get_ctx),
+    days: int = Query(default=7),
+):
+    if days not in (7, 14, 30):
+        raise BadRequestError()
+
+    tz = tz_for(ctx.timezone)
+    today = local_now(ctx.timezone).date()
+    dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+    start_utc, _ = day_bounds_utc(dates[0], ctx.timezone)
+    _, end_utc = day_bounds_utc(dates[-1], ctx.timezone)
+
+    scope_conds = [customer.c.tenant_id == ctx.tenant]
+    if ctx.role == "manager":
+        scope_conds.append(member.c.team == ctx.user["team"])  # type: ignore[index]
+    elif ctx.role != "admin":
+        scope_conds.append(customer.c.owner == ctx.owner)
+
+    base_join = customer.outerjoin(
+        member,
+        and_(member.c.tenant_id == customer.c.tenant_id, member.c.email == customer.c.owner),
+    )
+    overdue_expr = func.count(case((and_(task.c.id.is_not(None), customer.c.due < dates[-1]), 1)))
+    summary = (
+        ctx.conn.execute(
+            select(
+                customer.c.owner,
+                func.coalesce(member.c.name, customer.c.owner).label("name"),
+                func.count().label("total"),
+                func.count(task.c.id).label("pending"),
+                overdue_expr.label("overdue"),
+            )
+            .select_from(
+                base_join.outerjoin(
+                    task,
+                    and_(task.c.customer_id == customer.c.id, task.c.state == "pending"),
+                )
+            )
+            .where(*scope_conds)
+            .group_by(customer.c.owner, member.c.name)
+            .order_by(overdue_expr.desc(), func.count(task.c.id).desc())
+        )
+        .mappings()
+        .all()
+    )
+
+    events = (
+        ctx.conn.execute(
+            select(
+                message.c.approved_at,
+                func.coalesce(delivery.c.status, "simulated").label("status"),
+            )
+            .select_from(
+                base_join.join(task, task.c.customer_id == customer.c.id)
+                .join(message, message.c.task_id == task.c.id)
+                .outerjoin(delivery, delivery.c.task_id == task.c.id)
+            )
+            .where(*scope_conds, message.c.approved_at >= start_utc, message.c.approved_at < end_utc)
+        )
+        .mappings()
+        .all()
+    )
+
+    trend = dict.fromkeys(dates, 0)
+    statuses: dict[str, int] = {}
+    for ev in events:
+        day_str = ev["approved_at"].astimezone(tz).date().isoformat()
+        if day_str in trend:
+            trend[day_str] += 1
+        st = str(ev["status"])
+        statuses[st] = statuses.get(st, 0) + 1
+
+    return present(
+        ctx,
+        "dashboard.html",
+        days=days,
+        trend=trend,
+        summary=summary,
+        statuses=statuses,
+        peak=max(1, max(trend.values())),
+    )
+
+
+# --- Platform Operations -----------------------------------------------------
+
+
+@router.get("/platform", include_in_schema=False)
+@router.get("/api/v1/platform")
+def platform_get(ctx: RequestContext = Depends(require_operator)):
+    with ctx.bypass_rls_read():
+        used_subq = (
+            select(func.count())
+            .select_from(member)
+            .where(member.c.tenant_id == workspace.c.id, member.c.active == 1)
+            .correlate(workspace)
+            .scalar_subquery()
+        )
+        approvals_subq = (
+            select(func.count())
+            .select_from(message)
+            .where(message.c.tenant_id == workspace.c.id)
+            .correlate(workspace)
+            .scalar_subquery()
+        )
+        rows = (
+            ctx.conn.execute(
+                select(
+                    workspace.c.id,
+                    workspace.c.name,
+                    func.coalesce(subscription.c.plan, "试用版").label("plan"),
+                    func.coalesce(subscription.c.seats, 10).label("seats"),
+                    func.coalesce(subscription.c.paused, 0).label("paused"),
+                    used_subq.label("used"),
+                    approvals_subq.label("approvals"),
+                )
+                .select_from(workspace.outerjoin(subscription, subscription.c.tenant_id == workspace.c.id))
+                .where(workspace.c.id > 2)
+                .order_by(workspace.c.id)
+            )
+            .mappings()
+            .all()
+        )
+        logs = ctx.conn.execute(select(operation).order_by(operation.c.id.desc()).limit(30)).mappings().all()
+    return present(ctx, "platform.html", rows=rows, logs=logs)
+
+
+@router.post("/platform", include_in_schema=False)
+@router.post("/api/v1/platform")
+def platform_post(
+    ctx: RequestContext = Depends(require_operator),
+    form: FormData = Depends(require_csrf),
+):
+    target_tenant = form_int(form, "tenant")
+    seats = form_int(form, "seats")
+    plan_name = form_str(form, "plan")
+    reason = form_str(form, "reason")
+    paused = int(form_bool(form, "paused"))
+    if (
+        not target_tenant
+        or target_tenant <= 2
+        or target_tenant == ctx.tenant
+        or not seats
+        or not 1 <= seats <= 10000
+        or plan_name not in ("试用版", "团队版", "企业版")
+        or not 0 < len(reason) <= 160
+    ):
+        raise BadRequestError()
+
+    with ctx.global_tx() as conn:
+        if not conn.execute(select(workspace.c.id).where(workspace.c.id == target_tenant)).first():
+            raise NotFoundError()
+        active = int(
+            conn.execute(
+                select(func.count())
+                .select_from(member)
+                .where(member.c.tenant_id == target_tenant, member.c.active == 1)
+            ).scalar()
+            or 0
+        )
+        if active > seats:
+            raise ConflictError("席位不能低于已启用成员数量")
+        old = get_subscription(conn, target_tenant)
+        conn.execute(
+            upsert(
+                conn,
+                subscription,
+                {"tenant_id": target_tenant, "plan": plan_name, "seats": seats, "paused": paused},
+                index_elements=["tenant_id"],
+                update_cols=["plan", "seats", "paused"],
+            )
+        )
+        if old["paused"] != paused:
+            conn.execute(
+                update(workspace)
+                .where(workspace.c.id == target_tenant)
+                .values(revision=workspace.c.revision + 1)
+            )
+            conn.execute(
+                update(task)
+                .where(task.c.tenant_id == target_tenant, task.c.state == "pending")
+                .values(version=task.c.version + 1)
+            )
+        conn.execute(
+            insert(operation).values(
+                tenant_id=target_tenant,
+                operator_id=ctx.user["id"],  # type: ignore[index]
+                changed_at=utc_now(),
+                previous=f"{old['plan']} / {old['seats']} / {old['paused']}",
+                current=f"{plan_name} / {seats} / {paused}",
+                reason=reason,
+            )
+        )
+        record_audit_ctx(
+            ctx,
+            conn,
+            "platform_update",
+            resource=f"workspace:{target_tenant}",
+            detail=f"{plan_name}/{seats}/paused={paused} reason={reason}",
+            tenant_id=target_tenant,
+        )
+    flash(ctx.request, "企业设置已保存，操作已记录。")
+    return redirect_or_json(ctx, "/platform")

@@ -1,0 +1,651 @@
+"""Core sales workspace: customers, import, scan, task approval, workspace state, and execution logs."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
+from sqlalchemy import and_, case, func, insert, select, update
+from starlette.datastructures import FormData
+
+from ai_sales.core.context import (
+    RequestContext,
+    form_bool,
+    form_file,
+    form_int,
+    form_str,
+    get_guest_ctx,
+    require_csrf,
+    require_roles,
+    require_sales_active_agent,
+    require_sales_home,
+    require_sales_member,
+    valid_address,
+)
+from ai_sales.core.errors import BadRequestError, ConflictError, NotFoundError
+from ai_sales.core.responses import pagination_meta, present, redirect_or_json, serialize
+from ai_sales.core.session import flash
+from ai_sales.core.time import local_now, today_iso, utc_now
+from ai_sales.db import upsert
+from ai_sales.db.tables import (
+    agent_run,
+    article,
+    assignment,
+    citation,
+    customer,
+    delivery,
+    execution,
+    insight,
+    message,
+    task,
+)
+from ai_sales.schemas import ExecutionsResponse
+from ai_sales.services.ai.gateway import models
+from ai_sales.services.ai.policy import INTENTS
+from ai_sales.services.audit import record_audit_ctx
+from ai_sales.services.common import invalidate_customer_contacts
+from ai_sales.services.compliance import record_unsubscribe
+from ai_sales.services.crm import (
+    erase_customer_pii,
+    export_customers_csv,
+    parse_import,
+    scan,
+    transfer_customer,
+)
+from ai_sales.services.delivery import enqueue
+from ai_sales.services.integrations import dispatch_event
+
+router = APIRouter(tags=["Workspace"])
+
+MODEL_SCENARIOS = {
+    "quote": (
+        "报价前核对商机",
+        "示例企业要求报价。需要核对当前商机阶段，再确认首批采购人数和功能范围。",
+        "quote",
+        "deal",
+    ),
+    "demo": (
+        "演示前查产品资料",
+        "示例团队希望预约产品演示，需要依据产品资料核实权限功能，尚未约定演示时间。",
+        "demo",
+        "knowledge",
+    ),
+    "trial": (
+        "试用后查联系记录",
+        "示例客户刚结束试用，希望收集使用反馈，需要核实上次联系记录以免重复询问。",
+        "trial",
+        "history",
+    ),
+}
+
+
+@router.get("/api/v1/workspace")
+def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, Any]:
+    if ctx.role == "guest":
+        return {
+            "role": "guest",
+            "authenticated": False,
+            "allow_self_register": ctx.settings.allow_self_register,
+            "csrf": ctx.token,
+            "company": "AI Sales",
+            "name": "访客",
+            "operator": False,
+            "today": today_iso(ctx.timezone),
+            "timezone": ctx.timezone,
+            "models": [],
+            "tasks": [],
+        }
+    data: dict[str, Any] = {
+        "operator": ctx.operator,
+        "tenant": ctx.tenant,
+        "owner": ctx.owner,
+        "team": ctx.user["team"] if ctx.user else "",
+        "plan": dict(ctx.plan),
+        "flow": dict(ctx.flow),
+        "sender": ctx.sender,
+        "tone": ctx.agent["tone"],
+        "name": ctx.name,
+        "company": ctx.company,
+        "role": ctx.role,
+        "agent": ctx.agent["agent"],
+        "enabled": bool(ctx.agent["enabled"]),
+        "live": bool(ctx.flow["live"]),
+        "csrf": ctx.token,
+        "today": today_iso(ctx.timezone),
+        "timezone": ctx.timezone,
+        "model": ctx.agent["model"],
+        "revision": ctx.agent["revision"],
+        "models": models(ctx) if ctx.role == "admin" else [],
+        "rpm": ctx.app.state.model_rpm if ctx.redis is not None else None,
+        "agent_goals": {k: v[0] for k, v in INTENTS.items()},
+    }
+    if ctx.role in ("admin", "demo"):
+        data["agent_scenarios"] = {k: v[0] for k, v in MODEL_SCENARIOS.items()}
+    if ctx.role == "manager":
+        return data
+
+    counts = (
+        ctx.conn.execute(
+            select(
+                func.count().label("customers"),
+                func.count(case((customer.c.blocked == 1, 1))).label("blocked"),
+            ).where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+        )
+        .mappings()
+        .one()
+    )
+    tasks = (
+        ctx.conn.execute(
+            select(
+                task.c.id,
+                task.c.version,
+                task.c.subject,
+                task.c.body,
+                customer.c.id.label("cid"),
+                customer.c.company,
+                customer.c.contact,
+                customer.c.email,
+                customer.c.due,
+                customer.c.note,
+                assignment.c.agent_name,
+                insight.c.source,
+                insight.c.recommendation,
+                article.c.title.label("citation"),
+            )
+            .select_from(
+                task.join(
+                    customer,
+                    and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+                )
+                .outerjoin(assignment, assignment.c.task_id == task.c.id)
+                .outerjoin(insight, insight.c.task_id == task.c.id)
+                .outerjoin(citation, citation.c.task_id == task.c.id)
+                .outerjoin(
+                    article,
+                    and_(article.c.id == citation.c.article_id, article.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                customer.c.blocked == 0,
+                task.c.state == "pending",
+            )
+            .order_by(customer.c.due, task.c.id)
+        )
+        .mappings()
+        .all()
+    )
+    data.update(dict(counts), tasks=[dict(row) for row in tasks])
+    return data
+
+
+@router.get("/", include_in_schema=False)
+@router.get("/customers", include_in_schema=False)
+@router.get("/api/v1/customers")
+def home(
+    ctx: RequestContext = Depends(require_sales_home),
+    task_id: int | None = Query(default=None, alias="task"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+):
+    offset = (page - 1) * page_size
+    total_customers = int(
+        ctx.conn.execute(
+            select(func.count())
+            .select_from(customer)
+            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+        ).scalar()
+        or 0
+    )
+    customers_rows = (
+        ctx.conn.execute(
+            select(customer)
+            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .order_by(customer.c.due, customer.c.id)
+            .limit(page_size)
+            .offset(offset)
+        )
+        .mappings()
+        .all()
+    )
+    tasks_rows = (
+        ctx.conn.execute(
+            select(
+                customer,
+                task.c.id.label("tid"),
+                assignment.c.agent_name,
+                task.c.subject,
+                task.c.body,
+                task.c.version,
+                insight.c.summary,
+                insight.c.recommendation,
+                insight.c.source,
+                article.c.title.label("citation"),
+                article.c.content.label("excerpt"),
+            )
+            .select_from(
+                task.outerjoin(assignment, assignment.c.task_id == task.c.id)
+                .outerjoin(insight, insight.c.task_id == task.c.id)
+                .outerjoin(citation, citation.c.task_id == task.c.id)
+                .outerjoin(
+                    article,
+                    and_(article.c.id == citation.c.article_id, article.c.tenant_id == task.c.tenant_id),
+                )
+                .join(
+                    customer,
+                    and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+                )
+            )
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                task.c.state == "pending",
+            )
+            .order_by(customer.c.due, task.c.id)
+        )
+        .mappings()
+        .all()
+    )
+    messages_rows = (
+        ctx.conn.execute(
+            select(message, task.c.customer_id, delivery.c.status)
+            .select_from(
+                message.outerjoin(delivery, delivery.c.task_id == message.c.task_id)
+                .join(
+                    task,
+                    and_(message.c.task_id == task.c.id, message.c.tenant_id == task.c.tenant_id),
+                )
+                .join(
+                    customer,
+                    and_(task.c.customer_id == customer.c.id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .order_by(message.c.id.desc())
+            .limit(page_size)
+            .offset(offset)
+        )
+        .mappings()
+        .all()
+    )
+    current = next((t for t in tasks_rows if t["tid"] == task_id), tasks_rows[0] if tasks_rows else None)
+    return present(
+        ctx,
+        "home.html",
+        customers=customers_rows,
+        tasks=tasks_rows,
+        messages=messages_rows,
+        active=current,
+        today=today_iso(ctx.timezone),
+        pagination=pagination_meta(page=page, page_size=page_size, total=total_customers),
+    )
+
+
+@router.post("/import", include_in_schema=False)
+@router.post("/api/v1/import")
+def upload_customers(
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    try:
+        upload = form_file(form, "file")
+        raw_bytes = upload.file.read()
+        rows, errors = parse_import(raw_bytes, upload.filename or "")
+    except Exception:
+        flash(ctx.request, "无法读取，请按模板上传 CSV 或 XLSX，最多 5000 行。")
+        return redirect_or_json(ctx, "/customers")
+
+    inserted_count = 0
+    if rows:
+        payload = [
+            {
+                "tenant_id": ctx.tenant,
+                "owner": ctx.owner,
+                "company": company,
+                "contact": contact,
+                "email": email,
+                "due": due,
+                "note": note,
+            }
+            for company, contact, email, due, note in rows
+        ]
+        with ctx.write_tx() as conn:
+            inserted_ids = (
+                conn.execute(
+                    upsert(
+                        conn,
+                        customer,
+                        payload,
+                        index_elements=["tenant_id", "email"],
+                        do_nothing=True,
+                    ).returning(customer.c.id)
+                )
+                .scalars()
+                .all()
+            )
+            inserted_count = len(inserted_ids)
+
+    flash(
+        ctx.request,
+        f"新增 {inserted_count}，重复 {len(rows) - inserted_count}，错误 {len(errors)}。"
+        + (f"请检查行号 {errors[:10]}" if errors else ""),
+    )
+    return redirect_or_json(ctx, "/customers")
+
+
+@router.post("/scan", include_in_schema=False)
+@router.post("/api/v1/scan")
+def run_scan(
+    ctx: RequestContext = Depends(require_sales_active_agent),
+    _form: FormData = Depends(require_csrf),
+):
+    with ctx.write_tx() as conn:
+        count = scan(conn, ctx.tenant, ctx.owner, today_iso(ctx.timezone), ctx.name, ctx.agent["tone"])
+    flash(ctx.request, f"扫描完成，新增 {count} 条草稿。")
+    return redirect_or_json(ctx, "/")
+
+
+@router.post("/customers/{cid}/update", include_in_schema=False)
+@router.post("/api/v1/customers/{cid}/update")
+def update_customer(
+    cid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    try:
+        due = date.fromisoformat(form_str(form, "due")).isoformat()
+    except ValueError as exc:
+        raise BadRequestError() from exc
+    note = form_str(form, "note", strip=False)
+    block = form_bool(form, "block")
+
+    with ctx.write_tx() as conn:
+        updated_email = conn.execute(
+            update(customer)
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                customer.c.id == cid,
+                customer.c.blocked == 0,
+            )
+            .values(due=due, note=note, blocked=int(block))
+            .returning(customer.c.email)
+        ).scalar()
+        if not updated_email:
+            raise NotFoundError()
+        invalidate_customer_contacts(conn, ctx.tenant, cid)
+        if block:
+            record_unsubscribe(
+                conn, ctx.tenant, str(updated_email), reason="销售手动标记拒收", source="sales_block"
+            )
+    flash(ctx.request, "档案已更新，原待审草稿已撤销。")
+    return redirect_or_json(ctx, "/customers")
+
+
+@router.get("/api/v1/customers/export")
+def export_customers(
+    ctx: RequestContext = Depends(require_sales_member),
+    scope: str = Query(default="mine"),
+):
+    """Export customers as formula-injection-safe UTF-8 CSV and record an audit entry."""
+    if scope == "tenant" and ctx.role != "admin":
+        raise BadRequestError("仅企业管理员可导出全部客户")
+    stmt = select(customer).where(customer.c.tenant_id == ctx.tenant)
+    if scope != "tenant":
+        stmt = stmt.where(customer.c.owner == ctx.owner)
+    rows = [dict(r) for r in ctx.conn.execute(stmt.order_by(customer.c.due, customer.c.id)).mappings().all()]
+    with ctx.write_tx() as conn:
+        record_audit_ctx(
+            ctx,
+            conn,
+            "customer_export",
+            resource=f"scope:{scope}",
+            detail=f"rows={len(rows)}",
+        )
+    data = export_customers_csv(rows)
+    return Response(
+        content=data,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="customers.csv"'},
+    )
+
+
+@router.post("/api/v1/customers/{cid}/transfer")
+def transfer_single_customer(
+    cid: int,
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    target_id = form_int(form, "to_member_id")
+    if not target_id:
+        raise BadRequestError("请选择接收成员")
+    with ctx.write_tx() as conn:
+        prev_owner, target = transfer_customer(conn, ctx.tenant, cid, target_id)
+        record_audit_ctx(
+            ctx,
+            conn,
+            "customer_transfer",
+            resource=f"customer:{cid}",
+            detail=f"from={prev_owner} to={target['email']}",
+        )
+    return {"message": f"客户已交接给 {target['name']}，原待审草稿已撤销。"}
+
+
+@router.post("/api/v1/customers/{cid}/erase")
+def erase_customer(
+    cid: int,
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    if form_str(form, "confirm", default="") != "yes":
+        raise BadRequestError("请勾选确认后再执行 PIPL 数据擦除")
+    with ctx.write_tx() as conn:
+        erase_customer_pii(conn, ctx.tenant, cid)
+        record_audit_ctx(
+            ctx,
+            conn,
+            "customer_erasure",
+            resource=f"customer:{cid}",
+            detail="pipl_right_to_erasure",
+        )
+    return {"message": "客户个人数据已按合规要求匿名擦除，原邮箱已加入永久退订名单。"}
+
+
+@router.post("/tasks/{tid}/approve", include_in_schema=False)
+@router.post("/api/v1/tasks/{tid}/approve")
+def approve_task(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_active_agent),
+    form: FormData = Depends(require_csrf),
+):
+    subject = form_str(form, "subject")
+    body = form_str(form, "body")
+    if not subject or not body or form_str(form, "confirm", default="") != "yes":
+        raise BadRequestError()
+
+    expected_version = form_int(form, "version")
+    with ctx.write_tx() as conn:
+        row = (
+            conn.execute(
+                select(task, customer.c.email)
+                .select_from(
+                    task.join(
+                        customer,
+                        and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+                    )
+                )
+                .where(
+                    customer.c.tenant_id == ctx.tenant,
+                    customer.c.owner == ctx.owner,
+                    task.c.id == tid,
+                    customer.c.blocked == 0,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise NotFoundError()
+        if row["state"] != "pending" or row["version"] != expected_version:
+            raise ConflictError("任务已变更，请返回工作台刷新")
+        if ctx.flow["live"] and (
+            not ctx.sender
+            or form_str(form, "sender", default="") != ctx.sender
+            or not valid_address(row["email"])
+            or "\r" in subject
+            or "\n" in subject
+        ):
+            raise BadRequestError("请核对发件账号、收件地址与主题")
+        new_version = int(row["version"]) + int((subject, body) != (row["subject"], row["body"]))
+        conn.execute(
+            insert(message).values(
+                tenant_id=ctx.tenant,
+                task_id=tid,
+                approver=ctx.owner,
+                recipient=row["email"],
+                subject=subject,
+                body=body,
+                version=new_version,
+                approved_at=utc_now(),
+            )
+        )
+        if ctx.flow["live"]:
+            user = ctx.user
+            assert user is not None  # the approve route requires an authenticated session
+            conn.execute(update(task).where(task.c.id == tid).values(state="approved", version=new_version))
+            enqueue(
+                conn,
+                tid,
+                ctx.sender,
+                int(ctx.agent["revision"]),
+                int(user["epoch"]),
+                int(ctx.flow["gap"]),
+            )
+            record_audit_ctx(
+                ctx,
+                conn,
+                "task_approve",
+                resource=f"task:{tid}",
+                detail=f"mode=live recipient={row['email']}",
+            )
+            flash(ctx.request, "已批准，请在发件箱核对提交结果。")
+            dispatch_event(
+                ctx.app.state.engine,
+                ctx.app.state.master_keys,
+                ctx.tenant,
+                "task.approved",
+                {"task_id": tid, "mode": "live", "recipient": row["email"]},
+            )
+            return redirect_or_json(ctx, "/outbox")
+
+        conn.execute(update(task).where(task.c.id == tid).values(state="simulated", version=new_version))
+        record_audit_ctx(
+            ctx,
+            conn,
+            "task_approve",
+            resource=f"task:{tid}",
+            detail=f"mode=simulated recipient={row['email']}",
+        )
+        next_due = (local_now(ctx.timezone).date() + timedelta(days=int(ctx.flow["gap"]))).isoformat()
+        conn.execute(
+            update(customer)
+            .where(customer.c.tenant_id == ctx.tenant, customer.c.id == row["customer_id"])
+            .values(due=next_due)
+        )
+    dispatch_event(
+        ctx.app.state.engine,
+        ctx.app.state.master_keys,
+        ctx.tenant,
+        "task.approved",
+        {"task_id": tid, "mode": "simulated", "recipient": row["email"]},
+    )
+    flash(ctx.request, f"已模拟发送并写入档案，{ctx.flow['gap']} 天后再次提醒。未实际外发。")
+    return redirect_or_json(ctx, "/")
+
+
+@router.get("/api/v1/executions", response_model=ExecutionsResponse)
+def executions(
+    ctx: RequestContext = Depends(require_sales_member),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+):
+    offset = (page - 1) * page_size
+    total_exec = int(
+        ctx.conn.execute(
+            select(func.count())
+            .select_from(
+                execution.join(
+                    task,
+                    and_(task.c.id == execution.c.task_id, task.c.tenant_id == execution.c.tenant_id),
+                ).join(
+                    customer,
+                    and_(customer.c.id == task.c.customer_id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(execution.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+        ).scalar()
+        or 0
+    )
+    exec_rows = (
+        ctx.conn.execute(
+            select(
+                execution.c.task_id,
+                execution.c.created,
+                execution.c.version,
+                execution.c.revision,
+                execution.c.steps,
+                customer.c.company,
+                task.c.state,
+            )
+            .select_from(
+                execution.join(
+                    task,
+                    and_(task.c.id == execution.c.task_id, task.c.tenant_id == execution.c.tenant_id),
+                ).join(
+                    customer,
+                    and_(customer.c.id == task.c.customer_id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(execution.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .order_by(execution.c.id.desc())
+            .limit(page_size)
+            .offset(offset)
+        )
+        .mappings()
+        .all()
+    )
+    run_rows = (
+        ctx.conn.execute(
+            select(agent_run, customer.c.company)
+            .select_from(
+                agent_run.join(
+                    task,
+                    and_(task.c.id == agent_run.c.task_id, task.c.tenant_id == agent_run.c.tenant_id),
+                ).join(
+                    customer,
+                    and_(customer.c.id == task.c.customer_id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(agent_run.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .order_by(agent_run.c.id.desc())
+            .limit(page_size)
+            .offset(offset)
+        )
+        .mappings()
+        .all()
+    )
+    serialized_exec = [
+        {**serialize(dict(r), ctx.timezone), "steps": json.loads(r["steps"])} for r in exec_rows
+    ]
+    serialized_plans = [
+        {**serialize(dict(r), ctx.timezone), "trace": json.loads(r["trace"])} for r in run_rows
+    ]
+    return {
+        "rows": serialized_exec,
+        "plans": serialized_plans,
+        "pagination": pagination_meta(page=page, page_size=page_size, total=total_exec),
+    }

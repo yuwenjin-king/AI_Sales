@@ -1,0 +1,31 @@
+[project]
+name = "ai-sales"
+version = "1.0.0"
+description = "Multi-tenant AI Sales follow-up & approval platform built with FastAPI"
+requires-python = ">=3.10"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+src = ["ai_sales", "tests", "migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+ignore_missing_imports = true
+files = ["ai_sales"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

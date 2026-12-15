@@ -1,0 +1,165 @@
+"""Operations CLI: operator role management, encryption key rotation, and DB migrations."""
+
+from __future__ import annotations
+
+import json
+
+import click
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
+
+from ai_sales.config import load_settings
+from ai_sales.core.security import hash_password
+from ai_sales.db import create_db_engine, run_migrations, upsert
+from ai_sales.db.tables import member, operator, workspace
+from ai_sales.evals.runner import run_evals
+from ai_sales.services.ai.model_connection import rotate_all
+from ai_sales.services.integrations import rotate_webhook_secrets
+
+
+def build_cli(database: str | None = None) -> click.Group:
+    @click.group()
+    def cli() -> None:
+        """AI Sales 运维命令行工具。"""
+
+    @cli.command("operator")
+    @click.argument("email")
+    @click.option("--revoke", is_flag=True, help="撤销平台运营权限")
+    def manage_operator(email: str, revoke: bool) -> None:
+        """授予或撤销账号的平台运营权限，并立即吊销旧会话。"""
+        settings = load_settings()
+        engine = create_db_engine(settings, database)
+        try:
+            with engine.begin() as conn:
+                uid = conn.execute(
+                    select(member.c.id).where(member.c.email == email.strip().lower())
+                ).scalar()
+                if uid is None:
+                    raise click.ClickException("账号不存在")
+                if revoke:
+                    conn.execute(delete(operator).where(operator.c.member_id == uid))
+                else:
+                    conn.execute(
+                        upsert(
+                            conn, operator, {"member_id": uid}, index_elements=["member_id"], do_nothing=True
+                        )
+                    )
+                conn.execute(update(member).where(member.c.id == uid).values(epoch=member.c.epoch + 1))
+        finally:
+            engine.dispose()
+        click.echo("已撤销" if revoke else "已授予平台权限，请重新登录")
+
+    @cli.command("rotate-model-keys")
+    def rotate_model_keys() -> None:
+        """使用当前 SALES_ENC_KEY 重新加密所有租户的模型 API Key。"""
+        settings = load_settings()
+        db_url = settings.resolved_db_url(database)
+        engine = create_db_engine(settings, database)
+        try:
+            with engine.begin() as conn:
+                rotated, failed = rotate_all(conn, db_url=db_url, settings=settings)
+        finally:
+            engine.dispose()
+        click.echo(f"已重新加密 {len(rotated)} 个企业连接" + (f"，无法解密：{failed}" if failed else ""))
+        if failed:
+            raise click.ClickException("部分密钥无法解密，请将旧密钥加入 SALES_ENC_KEYS_PREVIOUS 后重试")
+
+    @cli.command("rotate-webhook-keys")
+    def rotate_webhook_keys_cmd() -> None:
+        """使用当前 SALES_ENC_KEY 重新加密所有 Webhook 签名密钥。"""
+        settings = load_settings()
+        engine = create_db_engine(settings, database)
+        try:
+            with engine.begin() as conn:
+                rotated, failed = rotate_webhook_secrets(conn, settings=settings)
+        finally:
+            engine.dispose()
+        click.echo(f"已重新加密 {len(rotated)} 个 Webhook 端点" + (f"，无法解密：{failed}" if failed else ""))
+        if failed:
+            raise click.ClickException("部分密钥无法解密，请将旧密钥加入 SALES_ENC_KEYS_PREVIOUS 后重试")
+
+    @cli.command("migrate")
+    def migrate_cmd() -> None:
+        """运行 Alembic 数据库迁移到最新版本。"""
+        settings = load_settings()
+        engine = create_db_engine(settings, database)
+        try:
+            run_migrations(engine)
+        finally:
+            engine.dispose()
+        click.echo("数据库迁移已完成。")
+
+    @cli.command("check-config")
+    def check_config() -> None:
+        """校验当前环境变量是否满足安全基线。"""
+        settings = load_settings()
+        settings.validate_runtime(database)
+        click.echo(f"配置校验通过 (env={settings.env}, demo={settings.demo_enabled})")
+
+    @cli.command("eval")
+    @click.option("--json-output", "as_json", is_flag=True, help="输出 JSON 格式评测报告")
+    def eval_cmd(as_json: bool) -> None:
+        """运行离线 AI 规划、工具选择与安全护栏评测套件。"""
+        report = run_evals()
+        if as_json:
+            click.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            click.echo(
+                f"AI 离线评测: {report['passed']}/{report['total']} 通过 ({report['pass_rate'] * 100:.1f}%)"
+            )
+            for suite, stats in report["suites"].items():
+                click.echo(f"  - {suite}: {stats['passed']}/{stats['total']}")
+            for failure in report["failures"]:
+                click.echo(f"  [FAIL] {failure['suite']}.{failure['case']}: {failure['detail']}")
+        if not report["ok"]:
+            raise click.ClickException("存在未通过的 AI 安全或策略评测用例")
+
+    @cli.command("create-tenant")
+    @click.argument("company")
+    @click.argument("email")
+    @click.argument("name")
+    @click.option("--password", prompt=True, hide_input=True, help="初始管理员密码（至少 8 位）")
+    def create_tenant_cmd(company: str, email: str, name: str, password: str) -> None:
+        """在关闭自助注册的企业部署中通过 CLI 开通新企业空间与管理员。"""
+        clean_company = company.strip()
+        clean_email = email.strip().lower()
+        clean_name = name.strip()
+        if not (
+            0 < len(clean_company) <= 60
+            and 0 < len(clean_name) <= 40
+            and 8 <= len(password) <= 128
+            and "@" in clean_email
+        ):
+            raise click.ClickException("参数格式无效：请检查企业名、姓名、邮箱及 8-128 位密码")
+        settings = load_settings()
+        engine = create_db_engine(settings, database)
+        try:
+            with engine.begin() as conn:
+                tid = int(
+                    conn.execute(
+                        insert(workspace).values(name=clean_company).returning(workspace.c.id)
+                    ).scalar_one()
+                )
+                conn.execute(
+                    insert(member).values(
+                        tenant_id=tid,
+                        email=clean_email,
+                        name=clean_name,
+                        password_hash=hash_password(password),
+                        role="admin",
+                        team="销售一组",
+                    )
+                )
+        except IntegrityError as exc:
+            raise click.ClickException("该邮箱已被注册") from exc
+        finally:
+            engine.dispose()
+        click.echo(f"已创建企业空间 #{tid} ({clean_company})，管理员：{clean_email}")
+
+    return cli
+
+
+cli = build_cli()
+
+if __name__ == "__main__":
+    cli()

@@ -1,0 +1,6 @@
+# Development & CI dependencies (install on top of requirements.txt).
+# Kept separate so production images only carry runtime deps.
+pytest>=8.2,<10
+httpx>=0.26,<0.28
+ruff>=0.8,<1
+mypy>=1.13
