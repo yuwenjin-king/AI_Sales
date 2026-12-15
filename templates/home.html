@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block content %}
-{% set crm = request.path=='/customers' %}
+{% set crm = request.url.path=='/customers' %}
 
 <div class="bar"><div><small>{{g.agent.agent}}　 /　 {{today}}　 ·　 {{'真实邮件' if g.flow.live else '仅模拟发送'}}</small>
 <h1>{{'客户管理' if crm else '跟进工作台'}}</h1></div>
@@ -45,7 +45,7 @@
 {% if active.citation %}<div class="notice">引用知识 · {{active.citation}}<br>{{active.excerpt}}</div>{% endif %}
 {% if active.summary %}<p><b>{{active.summary}}</b>　{{active.recommendation}}</p>{% endif %}
 {% if g.agent.enabled %}
-<form action="/tasks/{{active.tid}}/generate" method="post" onsubmit="return confirm('将替换现有草稿，未保存的编辑会丢失。是否继续？')">
+<form action="/tasks/{{active.tid}}/generate" method="post" data-confirm="将替换现有草稿，未保存的编辑会丢失。是否继续？">
 {{token()}}<input type="hidden" name="version" value="{{active.version}}">
 <button class="secondary">✧　重新生成 · {{g.agent.model or '本地规则'}}</button>
 {% if g.agent.model %}<small>将向模型提交沟通摘要</small>{% endif %}

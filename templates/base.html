@@ -4,32 +4,89 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI Sales · {{g.company}}</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/forms.js" defer></script>
 {% macro token() %}<input type="hidden" name="token" value="{{g.token}}">{% endmacro %}
-{% macro link(path,icon,text) %}<a href="{{path}}" class="{{'on' if request.path==path}}"><em>{{icon}}</em>{{text}}</a>{% endmacro %}
+{% set p = request.url.path %}
+{% set in_crm = p in ['/customers', '/outbox'] or p.startswith('/profile/') %}
+{% set in_ai = p in ['/agent', '/workflow', '/knowledge', '/builder'] %}
+{% set in_settings = p in ['/team', '/billing', '/platform'] %}
+{% set settings_home = '/team' if g.role in ['manager', 'admin'] else '/billing' %}
 <body>
 <aside>
-<strong><i>↗</i> AI Sales</strong>
-<div class="org">{{g.company}}<small>{{'演示空间' if not g.user else g.user.team}}</small></div>
-<nav>
-{{link('/studio/','◈','新版工作台')}}
-{{link('/dashboard','▥','销售看板')}}
-{% if g.role!='manager' %}{{link('/','◫','跟进工作台')}}{{link('/customers','◎','客户管理')}}{% endif %}
-{{link('/deals','◇','商机与漏斗')}}
-{{link('/agent','✧','数字员工中心')}}
-{{link('/workflow','≋','工作流')}}
-{{link('/knowledge','▤','知识库')}}
-{% if g.role!='manager' %}{{link('/outbox','✉','发件箱')}}{% endif %}
-{% if g.role in ['manager','admin'] %}{{link('/team','♧','团队管理')}}{% endif %}
-{% if g.operator %}{{link('/platform','⚙','平台运营')}}{% endif %}
-{% if g.operator or g.role=='admin' %}{{link('/billing','▧','订阅账单')}}{% endif %}
-</nav>
-<footer>
-<b>{{g.name}}</b>　<small>{{{'admin':'管理员兼销售','sales':'销售','manager':'主管','demo':'演示销售'}[g.role]}}</small>
-{% if g.user %}<form action="/logout" method="post">{{token()}}<button class="plain">退出登录</button></form>
-{% else %}<form action="/switch" method="post">{{token()}}<button class="plain">⇄ 切换演示企业</button></form>
-<a href="/login">登录</a>　<a href="/login?register=1">注册企业 ↗</a>{% endif %}
-</footer></aside>
-<main>
-{% for message in get_flashed_messages() %}<p class="notice">{{message}}</p>{% endfor %}
-{% block content %}{% endblock %}
-</main></body></html>
+  <div class="brand-head">
+    <i>↗</i>
+    <div>
+      <strong>AI Sales</strong>
+      <small>Enterprise CRM</small>
+    </div>
+  </div>
+  <div class="org">
+    <b>{{g.company}}</b>
+    <small>{{'演示体验空间' if not g.user else g.user.team}} · {{g.plan.plan}}</small>
+  </div>
+  <nav aria-label="主导航">
+    <div class="nav-title">核心业务</div>
+    {% if g.role != 'manager' %}
+    <a href="/" class="{{'on' if p == '/'}}">跟进工作台</a>
+    <a href="/customers" class="{{'on' if in_crm}}">客户中心</a>
+    {% endif %}
+    <a href="/deals" class="{{'on' if p == '/deals'}}">商机漏斗</a>
+    <a href="/dashboard" class="{{'on' if p == '/dashboard'}}">数据看板</a>
+
+    <div class="nav-title">智能与管理</div>
+    <a href="/agent" class="{{'on' if in_ai}}">AI 数字员工</a>
+    {% if g.role in ['manager', 'admin'] or g.operator %}
+    <a href="{{settings_home}}" class="{{'on' if in_settings}}">企业设置</a>
+    {% endif %}
+  </nav>
+  <footer>
+    <div class="account-meta">
+      <b>{{g.name}}</b>
+      <small>{{{'admin':'管理员兼销售','sales':'销售','manager':'主管','demo':'演示销售'}[g.role]}}</small>
+    </div>
+    {% if g.user %}
+    <form action="/logout" method="post">{{token()}}<button class="plain">退出登录</button></form>
+    {% else %}
+    <form action="/switch" method="post">{{token()}}<button class="plain">⇄ 切换演示企业</button></form>
+    <div class="auth-links"><a href="/login">登录</a> · <a href="/login?register=1">注册企业</a></div>
+    {% endif %}
+  </footer>
+</aside>
+
+<div class="shell-main">
+  <div class="topbar">
+    <div class="topbar-status">
+      <em class="pill {{'ok' if g.agent.enabled else 'off'}}">{{'● AI 员工运行中' if g.agent.enabled else '○ AI 员工已暂停'}}</em>
+      <em class="pill">{{'SMTP 真实发信' if g.flow.live else '模拟发信模式'}}</em>
+    </div>
+    <a class="studio-entry" href="/studio/">打开新版工作台 ↗</a>
+  </div>
+
+  <main>
+    {% if in_crm and g.role != 'manager' %}
+    <div class="subnav">
+      <a href="/customers" class="{{'active' if p == '/customers' or p.startswith('/profile/')}}">客户档案</a>
+      <a href="/outbox" class="{{'active' if p == '/outbox'}}">发件记录</a>
+    </div>
+    {% elif in_ai %}
+    <div class="subnav">
+      <a href="/agent" class="{{'active' if p == '/agent'}}">岗位与专员</a>
+      <a href="/builder" class="{{'active' if p == '/builder'}}">流程编排</a>
+      <a href="/workflow" class="{{'active' if p == '/workflow'}}">自动调度</a>
+      <a href="/knowledge" class="{{'active' if p == '/knowledge'}}">产品知识库</a>
+      <a href="/studio/#models">模型连接 ↗</a>
+    </div>
+    {% elif in_settings %}
+    <div class="subnav">
+      {% if g.role in ['manager', 'admin'] %}<a href="/team" class="{{'active' if p == '/team'}}">团队与席位</a>{% endif %}
+      {% if g.role == 'admin' or g.operator %}<a href="/studio/#governance">治理与集成 ↗</a>{% endif %}
+      {% if g.role == 'admin' or g.operator %}<a href="/billing" class="{{'active' if p == '/billing'}}">订阅账单</a>{% endif %}
+      {% if g.operator %}<a href="/platform" class="{{'active' if p == '/platform'}}">平台运营</a>{% endif %}
+    </div>
+    {% endif %}
+
+    {% for message in get_flashed_messages() %}<p class="notice">{{message}}</p>{% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+</body></html>

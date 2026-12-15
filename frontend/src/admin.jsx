@@ -100,23 +100,48 @@ export function Team() {
             "状态",
             "操作",
           ]}
-          rows={p.members.map((m) => [
-            m.name,
-            m.email,
-            m.team,
-            roles[m.role],
-            m.total,
-            m.pending,
-            m.active ? "正常" : "停用",
-            admin && m.role !== "admin" ? (
-              <Form
-                path={"team/" + m.id + "/toggle"}
-                warning={"确认更改 " + m.name + " 的账号状态？"}
-              >
-                <button>{m.active ? "停用" : "恢复"}</button>
-              </Form>
-            ) : null,
-          ])}
+          rows={p.members.map((m) => {
+            const receivers = p.members.filter(
+              (other) => other.id !== m.id && other.active && other.role !== "manager",
+            );
+            return [
+              m.name,
+              m.email,
+              m.team,
+              roles[m.role],
+              m.total,
+              m.pending,
+              m.active ? "正常" : "停用",
+              admin ? (
+                <>
+                  {m.role !== "admin" && (
+                    <Form
+                      path={"team/" + m.id + "/toggle"}
+                      warning={"确认更改 " + m.name + " 的账号状态？"}
+                    >
+                      <button>{m.active ? "停用" : "恢复"}</button>
+                    </Form>
+                  )}
+                  {m.total > 0 && receivers.length > 0 && (
+                    <details>
+                      <summary>交接客户</summary>
+                      <Form
+                        path={"team/" + m.id + "/transfer"}
+                        warning={"确认将 " + m.name + " 名下全部 " + m.total + " 位客户交接给所选同事？原待审草稿将撤销。"}
+                      >
+                        <Field
+                          name="to_member_id"
+                          label="接收人"
+                          options={receivers.map((r) => [String(r.id), r.name + " (" + r.email + ")"])}
+                        />
+                        <button>确认交接</button>
+                      </Form>
+                    </details>
+                  )}
+                </>
+              ) : null,
+            ];
+          })}
         />
       </section>
     </>
@@ -263,28 +288,71 @@ export function Billing() {
   );
 }
 export function Login({ register }) {
+  const { data } = useApp();
+  const canRegister = data?.allow_self_register !== false;
+  const isDemo = data?.role === "demo";
   return (
-    <section className="login">
-      <Form path={register ? "register" : "login"}>
-        {register && (
-          <>
-            <Field name="company" label="企业名称" />
-            <Field name="name" label="管理员姓名" />
-          </>
+    <div className="auth-shell">
+      <div className="auth-brand">
+        <div className="brand-logo">
+          <span className="logo-mark">↗</span>
+          <strong>AI Sales</strong>
+          <span className="brand-tag">Enterprise</span>
+        </div>
+        <h1>可控、可审计的企业级智能销售跟进系统</h1>
+        <p>
+          连接客户档案、商机漏斗与受控销售 Agent，自动完成跟进草稿规划与合规复核，严格执行人工确认后投递。
+        </p>
+        <ul className="auth-highlights">
+          <li>多租户行级安全隔离（PostgreSQL RLS）与全链路审计日志</li>
+          <li>受控销售 Copilot：私密客户记忆不出域，价格与承诺本地护栏拦截</li>
+          <li>支持开放 API Token、防 SSRF Webhook 与 RFC 8058 邮件退订合规</li>
+        </ul>
+      </div>
+      <section className="auth-card">
+        {canRegister && (
+          <div className="auth-tabs">
+            <a className={!register ? "active" : ""} href="#login">
+              账号登录
+            </a>
+            <a className={register ? "active" : ""} href="#register">
+              创建企业空间
+            </a>
+          </div>
         )}
-        <Field label="账号邮箱" name="email" type="email" />
-        <Field
-          label="密码"
-          name="password"
-          type="password"
-          minLength={8}
-          maxLength={128}
-        />
-        <button>{register ? "创建企业" : "登录"}</button>　
-        <a href={register ? "#login" : "#register"}>
-          {register ? "登录已有账号" : "注册企业"}
-        </a>
-      </Form>
-    </section>
+        <h2>{register ? "开通企业工作空间" : "登录企业工作空间"}</h2>
+        <p className="muted">
+          {register
+            ? "创建独立的多租户企业空间，创始人默认拥有企业管理员与销售权限。"
+            : "使用您的企业成员邮箱与密码登录。"}
+        </p>
+        <Form path={register ? "register" : "login"}>
+          {register && (
+            <>
+              <Field name="company" label="企业名称" placeholder="例如：云帆科技有限公司" />
+              <Field name="name" label="管理员姓名" placeholder="您的姓名" />
+            </>
+          )}
+          <Field label="工作邮箱" name="email" type="email" placeholder="name@company.com" />
+          <Field
+            label="登录密码"
+            name="password"
+            type="password"
+            minLength={8}
+            maxLength={128}
+            placeholder="至少 8 位字符"
+          />
+          <button className="btn-block">{register ? "创建企业并进入工作台" : "登录工作台"}</button>
+        </Form>
+        <div className="auth-footer">
+          {canRegister && (
+            <a href={register ? "#login" : "#register"}>
+              {register ? "已有企业账号？直接登录" : "还没有企业空间？免费创建"}
+            </a>
+          )}
+          {isDemo && <a href="#desk">← 返回演示空间</a>}
+        </div>
+      </section>
+    </div>
   );
 }

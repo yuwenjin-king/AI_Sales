@@ -12,6 +12,7 @@ export const roles = {
   manager: "销售主管",
   sales: "销售",
   demo: "演示销售",
+  guest: "未登录",
 };
 export const labels = {
   queued: "等待发送",

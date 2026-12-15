@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI Sales · 账号</title><link rel="stylesheet" href="/static/style.css">
-{% set register=request.args.get('register') %}
+{% set register=request.query_params.get('register') %}
 <body class="auth"><section><strong><i>↗</i> AI Sales</strong>
 <h1>{{'创建企业空间' if register else '登录企业空间'}}</h1>
 {% for m in get_flashed_messages() %}<p class="notice">{{m}}</p>{% endfor %}

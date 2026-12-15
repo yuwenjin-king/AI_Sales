@@ -1,3 +1,4 @@
+import {Memory} from "./copilot";
 import React, { useState } from "react";
 import {
   useApp,
@@ -71,7 +72,7 @@ export function Dashboard() {
   );
 }
 export function Customers() {
-  const { page: p } = useApp(),
+  const { page: p, admin } = useApp(),
     [q, query] = useState("");
   const rows = p.customers.filter((c) =>
     [c.company, c.contact, c.email]
@@ -100,7 +101,22 @@ export function Customers() {
         value={q}
         onChange={(e) => query(e.target.value)}
       />
-      <p>共 {rows.length} 位客户</p>
+      <div className="line">
+        <p>共 {rows.length} 位客户</p>
+        <div>
+          <a href="/api/v1/customers/export" download>
+            导出我的客户 CSV ↓
+          </a>
+          {admin && (
+            <>
+              {"　"}
+              <a href="/api/v1/customers/export?scope=tenant" download>
+                导出全企业 CSV ↓
+              </a>
+            </>
+          )}
+        </div>
+      </div>
       {rows.map((c) => (
         <details key={c.id}>
           <summary>
@@ -130,6 +146,20 @@ export function Customers() {
               </label>
               <button>更新档案</button>
             </Form>
+          )}
+          {admin && !c.email.endsWith("@deleted.invalid") && (
+            <details>
+              <summary>PIPL 合规擦除</summary>
+              <Form
+                path={"customers/" + c.id + "/erase"}
+                warning="不可逆操作：将永久匿名擦除该客户个人信息、画像、记忆及历史邮件正文，并永久加入退订名单。确定继续？"
+              >
+                <label>
+                  <input type="checkbox" name="confirm" value="yes" required /> 我确认执行 PIPL 个人数据擦除
+                </label>
+                <button>确认擦除</button>
+              </Form>
+            </details>
           )}
           {p.messages
             .filter((m) => m.customer_id === c.id)
@@ -282,6 +312,7 @@ export function Profile() {
         </p>
         {c.note}
       </section>
+      <Memory cid={c.id}/>
       <div className="cols">
         <section>
           <h2>客户画像</h2>

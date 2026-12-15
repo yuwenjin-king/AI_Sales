@@ -248,6 +248,13 @@ export function Executions() {
   const { page } = useApp();
   return (
     <>
+      <h2>Agent 规划记录</h2>
+      {page.plans.map(r=><details key={r.id}>
+        <summary>{r.company}　·　{r.intent}　<small>{r.source}　{r.created}</small></summary>
+        <Trace steps={r.trace}/>
+      </details>)}
+      {!page.plans.length&&<p>在待审草稿中点击“生成跟进计划”，即可查看协作步骤。</p>}
+      <h2>草稿执行记录</h2>
       <p>本人最近 100 次成功生成记录。历史版本保留生成时的执行路径。</p>
       <Empty
         rows={page.rows}
@@ -346,7 +353,7 @@ export function Agents() {
         <h2>默认岗位 · {d.agent}</h2>
         <p>
           优先匹配最长关键词，未命中时回到默认岗位。
-          <a href="#models">模型中心 →</a>
+          <a href="#models">模型配置 →</a>
         </p>
         {admin && (
           <Form path="agent">

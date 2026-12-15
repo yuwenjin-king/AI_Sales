@@ -2,8 +2,11 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./ui.css";
 import { App, roles } from "./common";
+import { Models } from "./models";
+import { Copilot, DraftReview } from "./copilot";
 import { Dashboard, Customers, Deals, Profile, Outbox } from "./sales";
 import { Team, Knowledge, Platform, Billing, Login } from "./admin";
+import { Governance, Integrations } from "./governance";
 import { Agents, Program, Executions, Workflow } from "./workflow";
 
 async function request(path, form) {
@@ -25,87 +28,83 @@ async function request(path, form) {
   return result;
 }
 
-function Models({ data, run, busy }) {
-  const [model, select] = useState(data.model);
-  const admin = data.role === "admin";
-  return (
-    <section className="models">
-      <small>生成服务</small>
-      <h2>企业默认模型</h2>
-      <p>
-        定时扫描使用本地规则。只有手动重新生成或请求销售策略时才调用所选模型。
-      </p>
-      {admin ? (
-        <>
-          {["", ...data.models].map((alias) => (
-            <label className="option" key={alias}>
-              <input
-                type="radio"
-                checked={model === alias}
-                name="model"
-                onChange={() => select(alias)}
-              />
-              <div>
-                <b>{alias || "本地规则"}</b>
-                <p>
-                  {alias
-                    ? "手动生成时提交摘要前 2000 字，销售策略还会提交阶段。"
-                    : "本机处理，不向外部服务提交内容。"}
-                </p>
-              </div>
-            </label>
-          ))}
-          {!data.models.length && (
-            <p>
-              当前没有外部模型。部署者可通过 SALES_MODEL_PROVIDERS
-              配置可用服务。
-            </p>
-          )}
-          <button
-            disabled={busy || model === data.model}
-            onClick={() => run("model", { model, revision: data.revision })}
-          >
-            保存默认模型
-          </button>
-        </>
-      ) : (
-        <p>
-          当前使用 {data.model || "本地规则"}。仅企业管理员可修改。
-          {data.role === "demo" && <a href="#register">注册企业 →</a>}
-        </p>
-      )}
-      <p>
-        调用限制　
-        {data.rpm ? data.rpm + " 次 / 企业 / 分钟" : "未启用 Redis 限流"}
-      </p>
-    </section>
-  );
-}
+const Icon = ({ d }) => (
+  <svg
+    className="nav-icon"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d={d} />
+  </svg>
+);
+
+const ICONS = {
+  desk: "M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
+  crm: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
+  deals: "M3 4h18l-7 8v6l-4 2v-8L3 4z",
+  dashboard: "M18 20V10M12 20V4M6 20v-6",
+  ai: "M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3zM19 16l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1z",
+  settings: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+  menu: "M4 6h16M4 12h16M4 18h16",
+};
 
 function Editor({ item, data, run, busy }) {
   const [subject, title] = useState(item.subject);
   const [body, write] = useState(item.body);
   const [confirmed, check] = useState(false);
+  const [review, setReview] = useState(null);
+  const draft = { version: item.version, subject, body };
+  function reviewed(issues) {
+    setReview({ ...draft, issues });
+  }
   const disabled = busy || !data.enabled;
   return (
     <section className="editor">
-      <div className="line">
-        <b>{item.company}</b>
-        <a href={"#profile/" + item.cid}>客户画像 ↗</a>
+      <div className="line editor-head">
+        <div>
+          <h2>{item.company}</h2>
+          <p className="muted">
+            {item.contact} · {item.email}
+          </p>
+        </div>
+        <a className="btn-link" href={"#profile/" + item.cid}>
+          客户画像与商机 ↗
+        </a>
       </div>
-      <p>
-        {item.contact}　{item.email}
-      </p>
-      <article>
-        <strong>
-          {item.agent_name || data.agent}　·　{item.source || "本地规则"}
-        </strong>
-        <div>{item.note || "暂无沟通摘要"}</div>
-        {item.recommendation && <div>建议　{item.recommendation}</div>}
-        {item.citation && <div>引用　{item.citation}</div>}
+      <article className="insight-box">
+        <div className="line">
+          <strong>
+            {item.agent_name || data.agent} · {item.source || "本地规则"}
+          </strong>
+          {item.citation && <span className="badge">引用：{item.citation}</span>}
+        </div>
+        <div className="insight-note">{item.note || "暂无沟通摘要"}</div>
+        {item.recommendation && (
+          <div className="insight-rec">下一步建议：{item.recommendation}</div>
+        )}
       </article>
+      <Copilot
+        item={item}
+        draft={draft}
+        reviewed={reviewed}
+        insert={(text) => {
+          if (body.includes(text)) return;
+          const marker = body.lastIndexOf("\n\n");
+          write(
+            marker > 0
+              ? body.slice(0, marker) + "\n\n" + text + body.slice(marker)
+              : body + "\n\n" + text,
+          );
+          check(false);
+        }}
+      />
       <div className="line">
-        <h3>邮件草稿</h3>
+        <h3>跟进邮件草稿</h3>
         <button
           className="soft"
           disabled={disabled}
@@ -123,7 +122,7 @@ function Editor({ item, data, run, busy }) {
         </button>
       </div>
       <label>
-        主题
+        邮件主题
         <input
           value={subject}
           onChange={(e) => {
@@ -133,7 +132,7 @@ function Editor({ item, data, run, busy }) {
         />
       </label>
       <label>
-        正文
+        邮件正文
         <textarea
           rows="7"
           value={body}
@@ -143,19 +142,20 @@ function Editor({ item, data, run, busy }) {
           }}
         />
       </label>
+      <DraftReview item={item} draft={draft} reviewed={reviewed} review={review} />
       {data.live && (
         <article className="warning">
-          真实发件人 {data.sender || "未配置，无法发送"} → {item.email}
+          真实发件渠道：{data.sender || "未配置，无法发送"} → {item.email}
         </article>
       )}
-      <div className="line">
-        <label>
+      <div className="line approve-bar">
+        <label className="inline-check">
           <input
             type="checkbox"
             checked={confirmed}
             onChange={(e) => check(e.target.checked)}
           />{" "}
-          已核对收件人和正文
+          已人工核对收件人、主题与最终正文
         </label>
         <button
           disabled={
@@ -193,24 +193,27 @@ function Editor({ item, data, run, busy }) {
 }
 
 const pages = {
-  desk: ["跟进工作台", Inbox],
-  dashboard: ["销售看板", Dashboard],
-  customers: ["客户管理", Customers],
-  deals: ["商机与漏斗", Deals],
-  profile: ["客户画像", Profile],
-  outbox: ["发件箱", Outbox],
-  agent: ["数字员工", Agents],
-  workflow: ["调度设置", Workflow],
-  program: ["流程编排", Program],
-  executions: ["执行记录", Executions],
-  knowledge: ["知识库", Knowledge],
-  models: ["模型中心", Models],
-  team: ["团队管理", Team],
-  billing: ["订阅账单", Billing],
-  platform: ["平台运营", Platform],
-  login: ["登录企业", Login],
-  register: ["注册企业", Login],
+  desk: ["跟进工作台", Inbox, "处理到期客户跟进草稿，借助受控 Copilot 规划并人工审批投递"],
+  dashboard: ["数据看板", Dashboard, "团队客户跟进概况、逾期预警与近期审批发送趋势"],
+  customers: ["客户档案", Customers, "管理客户名录、沟通摘要、批量导入导出与合规状态"],
+  deals: ["商机漏斗", Deals, "跟踪销售漏斗转化率、活跃商机阶段推进与赢单金额"],
+  profile: ["客户画像", Profile, "客户深层需求画像、商机里程碑、长期记忆与 AI 销售策略"],
+  outbox: ["发件记录", Outbox, "已审批邮件投递状态追踪、异常核对与排队撤回"],
+  agent: ["岗位与专员", Agents, "配置企业默认数字员工、语气、时区与关键词分流专员"],
+  program: ["流程编排", Program, "可视化配置条件分支、知识引用与话术组装规则"],
+  workflow: ["自动调度", Workflow, "配置每日定时扫描时间、回访间隔与真实 SMTP 渠道开关"],
+  knowledge: ["产品知识库", Knowledge, "维护经审核可对外引用的产品说明与销售资料"],
+  models: ["模型连接", Models, "管理加密模型凭据、切换默认模型及执行多场景连通性验证"],
+  executions: ["执行日志", Executions, "追溯每次草稿生成与 Agent 规划的完整决策链路"],
+  team: ["团队与席位", Team, "管理企业成员账号、团队分组、席位配额与离职客户交接"],
+  governance: ["用量与审计", Governance, "监控月度模型 Token 消耗、预算上限与全链路安全审计日志"],
+  integrations: ["开放集成", Integrations, "管理 Bearer API Token 与防 SSRF 出站事件 Webhook"],
+  billing: ["订阅账单", Billing, "企业套餐席位核对与月度内部订阅账单记录"],
+  platform: ["平台运营", Platform, "跨租户套餐配额、服务启停与平台运营审计"],
+  login: ["登录企业", Login, ""],
+  register: ["注册企业", Login, ""],
 };
+
 function Inbox({ data, run, busy }) {
   const [search, filter] = useState("");
   const [id, pick] = useState(Number(location.hash.split("task=")[1]));
@@ -226,10 +229,10 @@ function Inbox({ data, run, busy }) {
     <>
       <section className="stats">
         {[
-          ["待审批", tasks.length],
-          ["已逾期", tasks.filter((t) => t.due < data.today).length],
+          ["待审批草稿", tasks.length],
+          ["已逾期跟进", tasks.filter((t) => t.due < data.today).length],
           ["今日到期", tasks.filter((t) => t.due === data.today).length],
-          ["客户总数", data.customers],
+          ["负责客户数", data.customers],
         ].map(([k, v]) => (
           <div key={k}>
             {k}
@@ -239,32 +242,42 @@ function Inbox({ data, run, busy }) {
       </section>
       <div className="desk">
         <section className="queue">
-          <h3>跟进队列　{visible.length}</h3>
+          <div className="line queue-head">
+            <h3>待办队列</h3>
+            <span className="badge">{visible.length} 项</span>
+          </div>
           <input
             aria-label="搜索"
-            placeholder="搜索公司、联系人或邮箱"
+            type="search"
+            placeholder="搜索公司、联系人或邮箱…"
             value={search}
             onChange={(e) => filter(e.target.value)}
           />
-          {visible.map((t) => (
-            <button
-              key={t.id}
-              className={active.id === t.id ? "picked" : ""}
-              onClick={() => pick(t.id)}
-            >
-              <div className="line">
-                <b>{t.company}</b>
-                <em className={t.due < data.today ? "late" : ""}>
-                  {t.due < data.today ? "逾期" : "今天"}
-                </em>
+          <div className="queue-list">
+            {visible.map((t) => (
+              <button
+                key={t.id}
+                className={active.id === t.id ? "picked" : ""}
+                onClick={() => pick(t.id)}
+              >
+                <div className="line">
+                  <b>{t.company}</b>
+                  <em className={t.due < data.today ? "late" : ""}>
+                    {t.due < data.today ? "逾期" : "今日到期"}
+                  </em>
+                </div>
+                <p>
+                  {t.contact} · {t.due}
+                </p>
+                <small>{t.note || "暂无沟通记录"}</small>
+              </button>
+            ))}
+            {!visible.length && (
+              <div className="empty-inline">
+                <p>{search ? "没有匹配的待办客户" : "当前没有待审批的跟进草稿"}</p>
               </div>
-              <p>
-                {t.contact}　·　{t.due}
-              </p>
-              <small>{t.note || "暂无沟通记录"}</small>
-            </button>
-          ))}
-          {!visible.length && <p>暂无匹配的任务</p>}
+            )}
+          </div>
         </section>
         {active ? (
           <Editor
@@ -273,9 +286,20 @@ function Inbox({ data, run, busy }) {
             {...{ data, run, busy }}
           />
         ) : (
-          <section>
-            <h2>{search ? "试试其他关键词" : "暂无待审任务"}</h2>
-            <a href="#customers">查看客户档案 →</a>
+          <section className="empty-state">
+            <h2>{search ? "未找到匹配任务" : "所有到期跟进均已处理完毕"}</h2>
+            <p>您可以扫描最新到期客户，或前往客户中心导入和更新客户档案。</p>
+            <div className="btn-group">
+              <button
+                disabled={busy || !data.enabled}
+                onClick={() => run("scan")}
+              >
+                ↻ 扫描到期客户
+              </button>
+              <a className="btn-secondary" href="#customers">
+                管理客户档案 →
+              </a>
+            </div>
           </section>
         )}
       </div>
@@ -283,11 +307,90 @@ function Inbox({ data, run, busy }) {
   );
 }
 
+function buildNavigation(data) {
+  const admin = data.role === "admin";
+  const manager = data.role === "manager";
+  const pendingCount = data.tasks?.length || 0;
+
+  const coreModules = [
+    !manager && {
+      id: "desk",
+      label: "跟进工作台",
+      icon: "desk",
+      badge: pendingCount > 0 ? pendingCount : null,
+      tabs: ["desk"],
+      match: ["desk"],
+    },
+    !manager && {
+      id: "crm",
+      label: "客户中心",
+      icon: "crm",
+      tabs: ["customers", "outbox"],
+      match: ["customers", "outbox", "profile"],
+    },
+    {
+      id: "deals",
+      label: "商机漏斗",
+      icon: "deals",
+      tabs: ["deals"],
+      match: ["deals"],
+    },
+    {
+      id: "dashboard",
+      label: "数据看板",
+      icon: "dashboard",
+      tabs: ["dashboard"],
+      match: ["dashboard"],
+    },
+  ].filter(Boolean);
+
+  const aiTabs = [
+    "agent",
+    "program",
+    "workflow",
+    "knowledge",
+    "models",
+    !manager && "executions",
+  ].filter(Boolean);
+
+  const settingsTabs = [
+    (admin || manager) && "team",
+    (admin || data.operator) && "governance",
+    admin && "integrations",
+    (admin || data.operator) && "billing",
+    data.operator && "platform",
+  ].filter(Boolean);
+
+  const systemModules = [
+    {
+      id: "ai",
+      label: "AI 数字员工",
+      icon: "ai",
+      tabs: aiTabs,
+      match: aiTabs,
+    },
+    settingsTabs.length > 0 && {
+      id: "settings",
+      label: "企业设置",
+      icon: "settings",
+      tabs: settingsTabs,
+      match: settingsTabs,
+    },
+  ].filter(Boolean);
+
+  return [
+    ["核心业务", coreModules],
+    ["智能与管理", systemModules],
+  ];
+}
+
 function Studio() {
-  const [state, set] = useState(null),
-    [msg, notify] = useState(""),
-    [busy, lock] = useState(false);
+  const [state, set] = useState(null);
+  const [msg, notify] = useState("");
+  const [busy, lock] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const sequence = React.useRef(0);
+
   async function load(message = "") {
     const seq = ++sequence.current;
     try {
@@ -303,14 +406,15 @@ function Studio() {
         route = key = "desk";
       }
       if (key === "desk" && data.role === "manager") route = key = "dashboard";
+      if (data.role === "guest" && !["login", "register"].includes(key))
+        route = key = "login";
       if (
         data.role === "manager" &&
         ["customers", "outbox", "executions", "profile"].includes(key)
       )
         route = key = "dashboard";
-      const page = ["desk", "models", "login", "register"].includes(key)
-        ? {}
-        : await request(route);
+      const selfManaged = ["desk", "login", "register", "governance", "integrations"];
+      const page = selfManaged.includes(key) ? {} : await request(route);
       if (seq !== sequence.current) return;
       set({ data, key, page, route, seq });
       notify(message);
@@ -327,8 +431,10 @@ function Studio() {
       });
     }
   }
+
   useEffect(() => {
     const navigate = () => {
+      setMenuOpen(false);
       window.scrollTo(0, 0);
       load();
     };
@@ -336,6 +442,7 @@ function Studio() {
     navigate();
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
+
   async function run(path, values = {}, inline = false) {
     if (busy) return;
     const seq = sequence.current;
@@ -365,126 +472,242 @@ function Studio() {
       lock(false);
     }
   }
-  if (!state) return <main>正在加载…</main>;
+
+  if (!state) return <div className="loading-screen">正在加载企业工作空间…</div>;
   if (state.error)
     return (
-      <main>
-        <article>{state.error}</article>
-        <a href="#desk">返回工作台</a>　
-        {state.paused ? (
-          <button onClick={() => run("logout")}>退出登录</button>
-        ) : (
-          <a href="#login">登录</a>
-        )}
-      </main>
+      <div className="error-screen">
+        <section>
+          <h2>服务访问受限</h2>
+          <article className="warning">{state.error}</article>
+          <div className="btn-group">
+            <a className="btn-secondary" href="#desk">
+              返回工作台
+            </a>
+            {state.paused ? (
+              <button onClick={() => run("logout")}>退出当前账号</button>
+            ) : (
+              <a className="btn-primary" href="#login">
+                重新登录
+              </a>
+            )}
+          </div>
+        </section>
+      </div>
     );
+
   const { data, key, page, route, seq } = state;
-  const admin = data.role === "admin",
-    manager = data.role === "manager",
-    demo = data.role === "demo";
-  const groups = [
-    [
-      "销售业务",
-      [
-        !manager && "desk",
-        "dashboard",
-        !manager && "customers",
-        "deals",
-        !manager && "outbox",
-      ],
-    ],
-    [
-      "数字员工",
-      [
-        "agent",
-        "program",
-        "workflow",
-        !manager && "executions",
-        "knowledge",
-        "models",
-      ],
-    ],
-    [
-      "组织与运营",
-      [
-        (admin || manager) && "team",
-        (admin || data.operator) && "billing",
-        data.operator && "platform",
-      ],
-    ],
-  ];
-  const [title, Screen] = pages[key];
+  const admin = data.role === "admin";
+  const demo = data.role === "demo";
+  const guest = data.role === "guest";
+  const isAuthScreen = guest || key === "login" || key === "register";
+  const [title, Screen, subtitle] = pages[key];
   const ctx = { data, page, run, busy, admin };
+
+  if (isAuthScreen) {
+    return (
+      <App.Provider value={ctx}>
+        <main className="auth-page">
+          {msg && (
+            <article className="toast auth-toast" role="status">
+              {msg}
+            </article>
+          )}
+          <Screen key={key + seq} {...ctx} register={key === "register"} />
+        </main>
+      </App.Provider>
+    );
+  }
+
+  const navGroups = buildNavigation(data);
+  const allModules = navGroups.flatMap(([, mods]) => mods);
+  const currentModule =
+    allModules.find((m) => m.match.includes(key)) || allModules[0];
+  const subTabs = currentModule && currentModule.tabs.length > 1 ? currentModule.tabs : [];
+  const avatarChar = (data.name || data.company || "A").slice(0, 1).toUpperCase();
+
   return (
     <App.Provider value={ctx}>
-      <aside>
-        <h2>
-          <i>↗</i> AI Sales
-        </h2>
-        <div className="tenant">
-          {data.company}
-          <small>
-            {data.name} · {roles[data.role]}
-          </small>
-        </div>
-        <nav>
-          {groups.map(
-            ([name, items]) =>
-              items.some(Boolean) && (
-                <React.Fragment key={name}>
-                  <small>{name}</small>
-                  {items.filter(Boolean).map((k) => (
-                    <a className={k === key ? "on" : ""} key={k} href={"#" + k}>
-                      {pages[k][0]}
+      <div className="app-shell">
+        {menuOpen && (
+          <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />
+        )}
+        <aside className={menuOpen ? "open" : ""}>
+          <div className="sidebar-brand">
+            <span className="logo-mark">↗</span>
+            <div>
+              <strong>AI Sales</strong>
+              <small>Enterprise CRM</small>
+            </div>
+          </div>
+
+          <div className="tenant-card">
+            <div className="tenant-name">{data.company}</div>
+            <div className="tenant-meta">
+              {demo ? "演示体验空间" : data.team || "企业工作空间"} · {data.plan?.plan || "标准版"}
+            </div>
+          </div>
+
+          <nav className="primary-nav" aria-label="主导航">
+            {navGroups.map(
+              ([groupName, mods]) =>
+                mods.length > 0 && (
+                  <div className="nav-section" key={groupName}>
+                    <div className="nav-group-title">{groupName}</div>
+                    {mods.map((mod) => {
+                      const active = currentModule?.id === mod.id;
+                      return (
+                        <a
+                          key={mod.id}
+                          href={"#" + mod.tabs[0]}
+                          className={active ? "nav-item on" : "nav-item"}
+                        >
+                          <Icon d={ICONS[mod.icon]} />
+                          <span>{mod.label}</span>
+                          {mod.badge && <b className="nav-badge">{mod.badge}</b>}
+                        </a>
+                      );
+                    })}
+                  </div>
+                ),
+            )}
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="user-profile">
+              <div className="avatar">{avatarChar}</div>
+              <div className="user-info">
+                <b>{data.name}</b>
+                <small>{roles[data.role]}</small>
+              </div>
+            </div>
+            {demo ? (
+              <div className="footer-actions">
+                <button
+                  className="ghost-btn"
+                  disabled={busy}
+                  onClick={() => run("switch")}
+                >
+                  ⇄ 切换企业
+                </button>
+                <a className="ghost-btn" href="#login">
+                  企业登录
+                </a>
+              </div>
+            ) : (
+              <div className="footer-actions">
+                <button
+                  className="ghost-btn"
+                  disabled={busy}
+                  onClick={() => run("logout")}
+                >
+                  退出登录
+                </button>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        <div className="workspace-area">
+          <header className="topbar">
+            <div className="topbar-left">
+              <button
+                type="button"
+                className="menu-toggle"
+                aria-label="展开导航菜单"
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                <Icon d={ICONS.menu} />
+              </button>
+              <div className="breadcrumb">
+                <span>{currentModule?.label}</span>
+                {currentModule?.label !== title && (
+                  <>
+                    <i className="crumb-sep">/</i>
+                    <strong>{title}</strong>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="topbar-right">
+              <span className={data.enabled ? "status-pill ok" : "status-pill muted"}>
+                <span className="dot" />
+                {data.enabled ? "AI 员工运行中" : "AI 员工已暂停"}
+              </span>
+              <span className={data.live ? "status-pill warn" : "status-pill neutral"}>
+                {data.live ? "SMTP 真实发信" : "模拟发信模式"}
+              </span>
+              <span className="date-label">{data.today}</span>
+            </div>
+          </header>
+
+          <main className="page-container">
+            <div className="page-header">
+              <div className="line">
+                <div>
+                  <h1>{title}</h1>
+                  {subtitle && <p className="page-subtitle">{subtitle}</p>}
+                </div>
+                <div className="header-actions">
+                  {key === "profile" && (
+                    <a className="btn-secondary" href="#customers">
+                      ← 返回客户档案
+                    </a>
+                  )}
+                  {["desk", "customers"].includes(key) && (
+                    <button
+                      disabled={busy || !data.enabled}
+                      onClick={() => run("scan")}
+                    >
+                      ↻ 扫描到期客户
+                    </button>
+                  )}
+                  {key === "program" && (
+                    <a className="btn-secondary" href="#workflow">
+                      配置定时调度 →
+                    </a>
+                  )}
+                  {key === "outbox" && (
+                    <button className="soft" onClick={() => load()}>
+                      刷新投递状态
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {subTabs.length > 0 && (
+                <div className="subnav" role="tablist" aria-label={currentModule.label + "子导航"}>
+                  {subTabs.map((tabKey) => (
+                    <a
+                      key={tabKey}
+                      role="tab"
+                      aria-selected={tabKey === key}
+                      className={tabKey === key ? "subnav-tab active" : "subnav-tab"}
+                      href={"#" + tabKey}
+                    >
+                      {pages[tabKey][0]}
                     </a>
                   ))}
-                </React.Fragment>
-              ),
-          )}
-        </nav>
-        {demo ? (
-          <>
-            <button disabled={busy} onClick={() => run("switch")}>
-              ⇄ 切换演示企业
-            </button>
-            <a href="#login">登录 / 注册企业</a>
-          </>
-        ) : (
-          <button disabled={busy} onClick={() => run("logout")}>
-            退出登录
-          </button>
-        )}
-      </aside>
-      <main>
-        <small>
-          {data.today}　 /　 {data.live ? "真实邮件渠道" : "仅模拟发送"}　 /　{" "}
-          {data.enabled ? "员工运行中" : "员工已暂停"}
-        </small>
-        <div className="line">
-          <h1>{title}</h1>
-          {["desk", "customers"].includes(key) && (
-            <button
-              disabled={busy || !data.enabled}
-              onClick={() => run("scan")}
-            >
-              ↻　扫描到期客户
-            </button>
-          )}
-          {key === "program" && <a href="#workflow">设置定时扫描 →</a>}
-          {key === "outbox" && <button onClick={() => load()}>刷新状态</button>}
+                </div>
+              )}
+            </div>
+
+            {msg && (
+              <article className="toast" role="status">
+                {msg}
+              </article>
+            )}
+
+            <Screen
+              key={key === "desk" ? route + data.tenant : seq}
+              {...ctx}
+              register={key === "register"}
+            />
+          </main>
         </div>
-        {msg && (
-          <article className="toast" role="status">
-            {msg}
-          </article>
-        )}
-        <Screen
-          key={key === "desk" ? route + data.tenant : seq}
-          {...ctx}
-          register={key === "register"}
-        />
-      </main>
+      </div>
     </App.Provider>
   );
 }
+
 createRoot(document.getElementById("app")).render(<Studio />);

@@ -21,7 +21,7 @@
 <label>岗位名称<input name="agent" value="{{g.agent.agent}}" maxlength="40" required></label>
 <label>沟通语气<select name="tone">{% for tone in ['专业','亲切'] %}<option {{'selected' if g.agent.tone==tone}}>{{tone}}</option>{% endfor %}</select></label>
 <label>手动生成方式<select name="model"><option value="">本地规则</option>{% for m in models %}<option {{'selected' if g.agent.model==m}}>{{m}}</option>{% endfor %}</select></label>
-<p class="notice">{{'选择外部模型后，手动生成会提交最多 2000 字的沟通摘要，请先确认内容适合共享。' if models else '未配置模型服务。可在服务器设置 SALES_MODEL_URL 和 SALES_MODELS 后重启。'}}</p>
+<p class="notice">{{'选择外部模型后，手动生成会提交最多 2000 字的沟通摘要，请先确认内容适合共享。' if models else '未配置模型服务。可在模型配置页添加连接。'}}</p>
 <label><input type="checkbox" name="enabled" {{'checked' if g.agent.enabled}}> 全局启用扫描、生成与审批</label><button>保存配置</button>
 </form>
 {% else %}<p>语气　{{g.agent.tone}}　　生成方式　{{g.agent.model or '本地规则'}}</p>

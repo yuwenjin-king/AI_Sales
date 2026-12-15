@@ -14,7 +14,7 @@
 <section><span>{{'已发布' if article.published else '草稿'}}</span>
 <h2>{{article.title}}</h2><small>关键词　{{article.keyword}}</small>
 <pre>{{article.content}}</pre>
-{% if g.role=='admin' %}<form method="post" onsubmit="return confirm('发布后新生成的文案将使用该资料。下架会撤销引用它的待审稿。是否继续？')">
+{% if g.role=='admin' %}<form method="post" data-confirm="发布后新生成的文案将使用该资料。下架会撤销引用它的待审稿。是否继续？">
 {{token()}}<button class="secondary" name="id" value="{{article.id}}">{{'下架' if article.published else '发布'}}</button></form>{% endif %}
 </section>
 {% else %}<section><h2>暂无可用资料</h2><p>企业管理员可先添加产品说明，审核后发布。已生成的草稿需点击重新生成才会引用新资料。</p>
