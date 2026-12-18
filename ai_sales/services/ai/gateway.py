@@ -144,6 +144,7 @@ def chat(
     purpose: str = "chat",
     reservation: int | None = None,
     call_id: str | None = None,
+    timeout: float = 60.0,
 ) -> str:
     call_id = call_id or new_call_id()
     endpoint_key = f"{url}|{model}"
@@ -206,7 +207,7 @@ def chat(
             response = requests.post(
                 url,
                 headers=headers,
-                timeout=(8, 60),
+                timeout=(min(8.0, timeout), timeout),
                 allow_redirects=False,
                 json=payload,
             )
@@ -255,6 +256,19 @@ def chat(
         if 300 <= response.status_code < 400:
             elapsed = monotonic() - start
             observe_llm(model, "error", elapsed)
+            settle_reservation(
+                engine,
+                reservation,
+                tenant_id=tenant_id,
+                model=model,
+                purpose=purpose,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=int(elapsed * 1000),
+                status=f"http_{response.status_code}",
+                call_id=call_id,
+            )
             raise requests.HTTPError(response=response)
         if response.status_code in _TRANSIENT_STATUS and attempt + 1 < attempts:
             sleep(0.25 * (2**attempt))
@@ -281,8 +295,25 @@ def chat(
             response.raise_for_status()
 
         elapsed = monotonic() - start
-        body = response.json()
-        content = str(body["choices"][0]["message"]["content"])
+        try:
+            body = response.json()
+            content = str(body["choices"][0]["message"]["content"])
+        except (ValueError, KeyError, IndexError, TypeError):
+            observe_llm(model, "error", elapsed)
+            settle_reservation(
+                engine,
+                reservation,
+                tenant_id=tenant_id,
+                model=model,
+                purpose=purpose,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=int(elapsed * 1000),
+                status="bad_response",
+                call_id=call_id,
+            )
+            raise
         if breaker is not None:
             breaker.record_success(endpoint_key)
         prompt_t, completion_t, total_t = _extract_tokens(body, system, user, content)
@@ -374,4 +405,5 @@ def invoke(ctx: RequestContext, alias: str, system: str, user: str, *, purpose: 
         purpose=purpose,
         reservation=reservation,
         call_id=call_id,
+        timeout=float(ctx.settings.model_timeout),
     )

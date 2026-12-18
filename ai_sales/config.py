@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     # Per-token request limit for API-token (Bearer) traffic, shared via Redis.
     api_token_rpm: int = Field(default=600, ge=0, le=100_000)
     model_retries: int = Field(default=2, ge=0, le=5)
+    model_timeout: int = Field(default=60, ge=1, le=600)
     circuit_fail_threshold: int = Field(default=5, ge=1, le=100)
     circuit_cooldown_seconds: int = Field(default=30, ge=1, le=600)
 

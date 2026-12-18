@@ -4,18 +4,19 @@
 
 **建议先开放内部模拟试点。** 第一个迭代要能证明三件事。销售只能看到授权客户，Agent 的每条关键建议能追溯到依据，发给客户的内容与销售批准的版本完全一致。真实外发按企业逐一开放，默认关闭。第 8 周（迭代四结束）做扩容决策，未达标就维持原有范围。
 
-## 1. 当前基线
+## 1. 当前基线（2026-12-18 迭代一验收后）
 
-本次检查基于 main 的 b861338 加本地未提交改动，包含 0006 审计迁移、分页组件、预算预留和 CI 角色调整。以下为隔离副本实测，后文的业务和运维指标均为建议目标。
+迭代一 A1–A6 已完成本地自动化验收，证据、企业范围、负责人、遗留风险和回退开关记录在[迭代一验收与内部试点放行记录](evidence/iteration1/release-evidence.md)。本轮仅在隔离环境使用合成数据和本机模拟 SMTP 验证调度路径，未对外部邮件服务商真实外发；后文的业务和运维指标仍为建议目标。
 
 | 检查 | 结果 | 能证明的范围 |
 |---|---|---|
-| SQLite | 82 通过，1 跳过 | 跳过 PostgreSQL 专属行级安全测试 |
-| 启用 PostgreSQL 16 和 Redis 7 的混合测试 | 83 通过 | 使用非超级用户、无绕过 RLS 权限的数据库所有者。部分用例仍指定 SQLite，尚未验证独立的生产运行账号 |
-| Ruff、mypy、Vite | 通过，类型检查覆盖 53 个源文件 | 静态检查和构建，未做浏览器全流程验收 |
+| SQLite | 102 通过，5 跳过 | 5 个跳过项均为 PostgreSQL 专属行级安全、并发和角色验证 |
+| PostgreSQL 16 + Redis 7 | 107 通过 | 独立初始化、迁移、应用账号；FORCE RLS；跨租户隔离、真实并发双击与预算预留、角色越权失败 |
+| Ruff、mypy、Vite | 通过，类型检查覆盖 53 个源文件 | 静态检查和前端生产构建 |
+| 浏览器 A6 回归 | 8/8 用例通过 | Chrome 159 无头模式驱动 `/studio/`，覆盖导入、查找、生成、修改、审批、模拟投递、退订、审计、重复文件/无效行、越权、模型超时和 Worker 重启；报告含版本、截图和日志摘要 |
 | AI 离线评测 | 32/32 通过 | 固定样例回归，未调用真实模型，不能推断销售采纳率或线上生成质量 |
 
-执行回归可使用以下命令。数据库测试仅使用可清空的专用数据库和 Redis，测试夹具会清理数据。PostgreSQL 组先配置 SALES_TEST_POSTGRES 和 SALES_REDIS_URL，SQLite 组清除这两个环境变量。
+执行回归可使用以下命令。数据库测试仅使用可清空的专用数据库和 Redis，测试夹具会清理数据。PostgreSQL 组先配置 SALES_TEST_POSTGRES、SALES_TEST_POSTGRES_MIGRATE 和 SALES_REDIS_URL，SQLite 组清除这些环境变量；浏览器回归需要先构建前端并安装 Chrome。
 
 ~~~sh
 python3 -m ruff check ai_sales tests migrations
@@ -23,11 +24,14 @@ python3 -m mypy ai_sales
 python3 -m pytest -q -o addopts='' -rs
 python3 -m ai_sales.cli eval
 npm --prefix frontend run build
+python3 tools/browser_e2e.py
 ~~~
 
 ## 2. 优先级和技术决策
 
 保留 React/Vite、FastAPI 模块化单体、SQLAlchemy 和 Alembic。建议生产以 PostgreSQL 为业务事实来源，Redis 承担限流和短期协调，Web 和后台 Worker 分开部署。先解决事务、权限和业务闭环，暂缓微服务拆分、向量数据库迁移和多 Agent 编排。
+
+下表保留立项时的基线问题与目标；迭代一的交付和实测结果以第 1 节放行记录为准。
 
 | 优先级 | 现状与业务影响 | 要交付的变化 |
 |---|---|---|

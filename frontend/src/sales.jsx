@@ -134,6 +134,7 @@ export function Customers() {
               path={"customers/" + c.id + "/update"}
               warning="更新会撤销旧草稿和排队邮件。标记禁联后无法在页面解除，确定继续？"
             >
+              <Field name="email" type="email" label="收件邮箱" value={c.email} />
               <Field
                 name="note"
                 type="textarea"

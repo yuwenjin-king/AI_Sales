@@ -108,6 +108,35 @@ def invalidate_customer_contacts(
     )
 
 
+def invalidate_task_approvals(
+    conn: Connection,
+    tenant_id: int,
+    task_id: int,
+    *,
+    reason: str = "draft_changed",
+) -> None:
+    """Invalidate every approval for one task and cancel its queued delivery."""
+    now = utc_now()
+    conn.execute(
+        update(message)
+        .where(
+            message.c.tenant_id == tenant_id,
+            message.c.task_id == task_id,
+            message.c.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now, invalidation_reason=reason[:120])
+    )
+    conn.execute(
+        update(delivery)
+        .where(delivery.c.task_id == task_id, delivery.c.status == "queued")
+        .values(
+            status="cancelled",
+            updated=now,
+            resolution="审批内容已变更",
+        )
+    )
+
+
 def owned_customer(ctx: RequestContext, cid: int | None) -> dict[str, Any]:
     if ctx.role == "manager":
         raise ForbiddenError()

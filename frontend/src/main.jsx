@@ -158,6 +158,24 @@ function Editor({ item, data, run, busy }) {
           已人工核对收件人、主题与最终正文
         </label>
         <button
+          className="soft"
+          disabled={disabled || !body.trim() || !subject.trim()}
+          onClick={() => {
+            if (
+              confirm(
+                "保存草稿会撤销当前审批和排队发送，需要重新批准。确定继续？",
+              )
+            )
+              run("tasks/" + item.id + "/draft", {
+                version: item.version,
+                subject,
+                body,
+              });
+          }}
+        >
+          保存草稿
+        </button>
+        <button
           disabled={
             disabled ||
             !confirmed ||

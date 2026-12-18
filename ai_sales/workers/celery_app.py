@@ -14,8 +14,10 @@ from typing import Any
 from celery import Celery
 
 from ai_sales.config import load_settings, setup_logging
+from ai_sales.core.keys import master_keys
 from ai_sales.db import create_db_engine, validate_runtime_role
 from ai_sales.services.delivery import dispatch, schedule
+from ai_sales.services.integrations import deliver_pending_webhooks
 
 log = logging.getLogger("sales.celery")
 
@@ -40,6 +42,10 @@ celery_app.conf.update(
         },
         "dispatch-emails": {
             "task": "ai_sales.dispatch_queued_deliveries",
+            "schedule": 15.0,
+        },
+        "dispatch-webhooks": {
+            "task": "ai_sales.deliver_queued_webhooks",
             "schedule": 15.0,
         },
     },
@@ -78,6 +84,19 @@ def dispatch_queued_deliveries(batch_size: int = 20) -> int:
     processed = 0
     for _ in range(batch_size):
         if not dispatch(engine, settings=settings, secret=settings.secret.encode("utf-8")):
+            break
+        processed += 1
+    return processed
+
+
+@celery_app.task(name="ai_sales.deliver_queued_webhooks", ignore_result=True)
+def deliver_queued_webhooks(batch_size: int = 20) -> int:
+    """Drain due durable webhook deliveries (same queue as the polling worker)."""
+    engine, settings = _get_runtime()
+    keys = master_keys(settings) or [settings.secret.encode("utf-8")]
+    processed = 0
+    for _ in range(batch_size):
+        if not deliver_pending_webhooks(engine, keys):
             break
         processed += 1
     return processed

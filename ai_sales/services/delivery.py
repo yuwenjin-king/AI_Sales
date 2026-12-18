@@ -24,7 +24,7 @@ from ai_sales.core.context import smtp_sender, valid_address
 from ai_sales.core.keys import master_keys
 from ai_sales.core.metrics import observe_delivery
 from ai_sales.core.time import tz_for, utc_now
-from ai_sales.db import apply_for_update, bypass_rls
+from ai_sales.db import apply_for_update, bypass_rls, upsert
 from ai_sales.db.tables import customer, delivery, flow, member, message, run, subscription, task, workspace
 from ai_sales.services.common import approval_content_digest, digest_text
 from ai_sales.services.compliance import build_unsubscribe_headers, is_unsubscribed
@@ -51,22 +51,32 @@ def enqueue(
     sender_config_version: int | None = None,
 ) -> None:
     domain = address.split("@")[1] if "@" in address else "localhost"
+    # A task has at most one delivery row; re-approval after an edit revives the
+    # cancelled row with the new approval binding instead of inserting a second.
+    values = {
+        "task_id": tid,
+        "sender": address,
+        "status": "queued",
+        "revision": revision,
+        "epoch": epoch,
+        "gap": gap,
+        "updated": utc_now(),
+        "reference": make_msgid(domain=domain),
+        "resolution": None,
+        "approval_id": approval_id,
+        "approval_version": approval_version,
+        "recipient": recipient,
+        "channel": channel,
+        "content_digest": content_digest,
+        "sender_config_version": sender_config_version,
+    }
     conn.execute(
-        insert(delivery).values(
-            task_id=tid,
-            sender=address,
-            status="queued",
-            revision=revision,
-            epoch=epoch,
-            gap=gap,
-            updated=utc_now(),
-            reference=make_msgid(domain=domain),
-            approval_id=approval_id,
-            approval_version=approval_version,
-            recipient=recipient,
-            channel=channel,
-            content_digest=content_digest,
-            sender_config_version=sender_config_version,
+        upsert(
+            conn,
+            delivery,
+            values,
+            index_elements=["task_id"],
+            update_cols=list(values.keys()),
         )
     )
 

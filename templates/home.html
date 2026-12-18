@@ -18,6 +18,7 @@
 <p><a href="/profile/{{c.id}}">查看客户画像、策略与商机 →</a></p>
 {% if not c.blocked %}
 <form action="/customers/{{c.id}}/update" method="post">{{token()}}
+<label>收件邮箱<input type="email" name="email" required value="{{c.email}}"></label>
 <label>沟通摘要<input name="note" value="{{c.note}}"></label>
 <label>下次跟进<input type="date" name="due" required value="{{c.due}}"></label>
 <label><input type="checkbox" name="block"> 标记拒收，停止联系（演示版不可撤销）</label>

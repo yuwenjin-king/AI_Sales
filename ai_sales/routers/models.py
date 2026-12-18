@@ -151,6 +151,7 @@ def test_model(
             purpose="probe",
             reservation=reservation,
             call_id=call_id,
+            timeout=float(ctx.settings.model_timeout),
         )
 
     try:

@@ -61,7 +61,13 @@ from ai_sales.schemas import ProgramResponse
 from ai_sales.services.ai.assistant import generate
 from ai_sales.services.ai.gateway import models
 from ai_sales.services.audit import record_audit_ctx
-from ai_sales.services.common import CONDITIONS, NODES, cite, invalidate_workspace
+from ai_sales.services.common import (
+    CONDITIONS,
+    NODES,
+    cite,
+    invalidate_task_approvals,
+    invalidate_workspace,
+)
 from ai_sales.services.delivery import finish
 from ai_sales.services.workflow import (
     assemble,
@@ -265,6 +271,7 @@ def regenerate_task(
         )
         if not changed.rowcount:
             raise ConflictError()
+        invalidate_task_approvals(conn, ctx.tenant, tid, reason="draft_regenerated")
         record(conn, ctx.tenant, tid, int(version) + 1, program, steps)  # type: ignore[arg-type]
         cite(conn, tid, art)
         conn.execute(

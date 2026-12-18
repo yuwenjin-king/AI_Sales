@@ -47,7 +47,12 @@ from ai_sales.schemas import ExecutionsResponse
 from ai_sales.services.ai.gateway import models
 from ai_sales.services.ai.policy import INTENTS
 from ai_sales.services.audit import record_audit_ctx
-from ai_sales.services.common import approval_content_digest, digest_text, invalidate_customer_contacts
+from ai_sales.services.common import (
+    approval_content_digest,
+    digest_text,
+    invalidate_customer_contacts,
+    invalidate_task_approvals,
+)
 from ai_sales.services.compliance import record_unsubscribe
 from ai_sales.services.crm import (
     erase_customer_pii,
@@ -363,27 +368,54 @@ def update_customer(
         raise BadRequestError() from exc
     note = form_str(form, "note", strip=False)
     block = form_bool(form, "block")
+    requested_email = form_str(form, "email", default="").strip().lower()
 
     with ctx.write_tx() as conn:
-        updated_email = conn.execute(
-            update(customer)
-            .where(
-                customer.c.tenant_id == ctx.tenant,
-                customer.c.owner == ctx.owner,
-                customer.c.id == cid,
-                customer.c.blocked == 0,
+        current = (
+            conn.execute(
+                select(customer.c.email)
+                .where(
+                    customer.c.tenant_id == ctx.tenant,
+                    customer.c.owner == ctx.owner,
+                    customer.c.id == cid,
+                    customer.c.blocked == 0,
+                )
             )
-            .values(due=due, note=note, blocked=int(block))
-            .returning(customer.c.email)
-        ).scalar()
-        if not updated_email:
+            .mappings()
+            .first()
+        )
+        if not current:
             raise NotFoundError()
-        invalidate_customer_contacts(conn, ctx.tenant, cid)
+        new_email = requested_email or str(current["email"])
+        if not valid_address(new_email):
+            raise BadRequestError("请输入有效的收件邮箱")
+        email_changed = new_email.lower() != str(current["email"]).lower()
+        try:
+            conn.execute(
+                update(customer)
+                .where(
+                    customer.c.tenant_id == ctx.tenant,
+                    customer.c.owner == ctx.owner,
+                    customer.c.id == cid,
+                    customer.c.blocked == 0,
+                )
+                .values(email=new_email, due=due, note=note, blocked=int(block))
+            )
+        except IntegrityError as exc:
+            raise ConflictError("该邮箱已存在于企业客户档案") from exc
+        invalidate_customer_contacts(conn, ctx.tenant, cid, reason="customer_changed")
+        record_audit_ctx(
+            ctx,
+            conn,
+            "customer_update",
+            resource=f"customer:{cid}",
+            detail=f"email_changed={int(email_changed)} blocked={int(block)}",
+        )
         if block:
             record_unsubscribe(
-                conn, ctx.tenant, str(updated_email), reason="销售手动标记拒收", source="sales_block"
+                conn, ctx.tenant, new_email, reason="销售手动标记拒收", source="sales_block"
             )
-    flash(ctx.request, "档案已更新，原待审草稿已撤销。")
+    flash(ctx.request, "档案已更新，原待审草稿及旧审批已失效。")
     return redirect_or_json(ctx, "/customers")
 
 
@@ -456,6 +488,85 @@ def erase_customer(
     return {"message": "客户个人数据已按合规要求匿名擦除，原邮箱已加入永久退订名单。"}
 
 
+@router.post("/tasks/{tid}/draft", include_in_schema=False)
+@router.post("/api/v1/tasks/{tid}/draft")
+def save_task_draft(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    subject = form_str(form, "subject")
+    body = form_str(form, "body")
+    expected_version = form_int(form, "version")
+    if not subject or not body or "\r" in subject or "\n" in subject:
+        raise BadRequestError("请填写有效的邮件主题与正文")
+    if expected_version is None:
+        raise BadRequestError("任务版本无效")
+    with ctx.write_tx() as conn:
+        row = (
+            conn.execute(
+                select(
+                    task.c.state,
+                    task.c.version,
+                    delivery.c.status.label("delivery_status"),
+                )
+                .select_from(
+                    task.join(
+                        customer,
+                        and_(
+                            customer.c.tenant_id == task.c.tenant_id,
+                            customer.c.id == task.c.customer_id,
+                        ),
+                    ).outerjoin(delivery, delivery.c.task_id == task.c.id)
+                )
+                .where(
+                    task.c.id == tid,
+                    task.c.tenant_id == ctx.tenant,
+                    customer.c.owner == ctx.owner,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise NotFoundError()
+        if row["version"] != expected_version:
+            raise ConflictError("任务已变更，请返回工作台刷新")
+        if row["state"] not in ("pending", "approved", "simulated") or row["delivery_status"] in (
+            "accepted",
+            "sending",
+            "unknown",
+        ):
+            raise ConflictError("已发送或待核对的任务不能改稿")
+        updated = conn.execute(
+            update(task)
+            .where(
+                task.c.id == tid,
+                task.c.tenant_id == ctx.tenant,
+                task.c.version == expected_version,
+                task.c.state.in_(("pending", "approved", "simulated")),
+            )
+            .values(
+                subject=subject,
+                body=body,
+                state="pending",
+                version=task.c.version + 1,
+            )
+        )
+        if not updated.rowcount:
+            raise ConflictError("任务已变更，请返回工作台刷新")
+        invalidate_task_approvals(conn, ctx.tenant, tid, reason="draft_edited")
+        record_audit_ctx(
+            ctx,
+            conn,
+            "task_draft_edit",
+            resource=f"task:{tid}",
+            detail=f"version={int(expected_version) + 1}",
+        )
+    flash(ctx.request, "草稿已保存，原审批与排队发送已失效，请重新核对后批准。")
+    return redirect_or_json(ctx, f"/?task={tid}")
+
+
 @router.post("/tasks/{tid}/approve", include_in_schema=False)
 @router.post("/api/v1/tasks/{tid}/approve")
 def approve_task(
@@ -480,6 +591,8 @@ def approve_task(
         raise BadRequestError()
 
     expected_version = form_int(form, "version")
+    if expected_version is None:
+        raise BadRequestError("任务版本无效")
     with ctx.write_tx() as conn:
         row = (
             conn.execute(
@@ -533,31 +646,54 @@ def approve_task(
         )
         if not updated.rowcount:
             raise ConflictError("任务已变更，请返回工作台刷新")
-        try:
-            message_id = int(
-                conn.execute(
-                    insert(message)
-                    .values(
-                        tenant_id=ctx.tenant,
-                        task_id=tid,
-                        customer_id=int(row["cid"]),
-                        approver=ctx.owner,
-                        approver_id=int(ctx.user["id"]),
-                        recipient=str(row["email"]),
-                        channel=channel,
-                        sender=sender,
-                        sender_config_revision=sender_config_revision,
-                        subject=subject,
-                        body=body,
-                        subject_digest=digest_text(subject),
-                        body_digest=digest_text(body),
-                        content_digest=content_digest,
-                        version=new_version,
-                        approved_at=now,
-                    )
-                    .returning(message.c.id)
-                ).scalar_one()
+        approval_values = {
+            "tenant_id": ctx.tenant,
+            "task_id": tid,
+            "customer_id": int(row["cid"]),
+            "approver": ctx.owner,
+            "approver_id": int(ctx.user["id"]),
+            "recipient": str(row["email"]),
+            "channel": channel,
+            "sender": sender,
+            "sender_config_revision": sender_config_revision,
+            "subject": subject,
+            "body": body,
+            "subject_digest": digest_text(subject),
+            "body_digest": digest_text(body),
+            "content_digest": content_digest,
+            "version": new_version,
+            "approved_at": now,
+            "invalidated_at": None,
+            "invalidation_reason": "",
+        }
+        existing_message = (
+            conn.execute(
+                select(message.c.id, message.c.invalidated_at).where(
+                    message.c.tenant_id == ctx.tenant,
+                    message.c.task_id == tid,
+                )
             )
+            .mappings()
+            .first()
+        )
+        if existing_message is not None and existing_message["invalidated_at"] is None:
+            raise ConflictError("该审批已存在，请刷新发件箱")
+        try:
+            if existing_message is not None:
+                message_id = int(
+                    conn.execute(
+                        update(message)
+                        .where(message.c.id == int(existing_message["id"]))
+                        .values(**approval_values)
+                        .returning(message.c.id)
+                    ).scalar_one()
+                )
+            else:
+                message_id = int(
+                    conn.execute(
+                        insert(message).values(**approval_values).returning(message.c.id)
+                    ).scalar_one()
+                )
         except IntegrityError as exc:
             # Concurrent double-click: only one approval version may exist.
             raise ConflictError("该审批版本已提交，请刷新发件箱") from exc
