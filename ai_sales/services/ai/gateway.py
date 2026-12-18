@@ -19,10 +19,13 @@ from ai_sales.core.context import RequestContext
 from ai_sales.core.metrics import observe_llm
 from ai_sales.services.ai.model_connection import credentials, saved_ids
 from ai_sales.services.ai.usage import (
+    COMPLETION_RESERVE_TOKENS,
     BudgetExceededError,
-    check_monthly_budget,
     estimate_tokens,
-    record_usage,
+    model_max_output_tokens,
+    new_call_id,
+    reserve_monthly_budget,
+    settle_reservation,
 )
 
 log = logging.getLogger("sales.gateway")
@@ -139,12 +142,16 @@ def chat(
     breaker: CircuitBreaker | None = None,
     engine: Engine | None = None,
     purpose: str = "chat",
+    reservation: int | None = None,
+    call_id: str | None = None,
 ) -> str:
+    call_id = call_id or new_call_id()
     endpoint_key = f"{url}|{model}"
     if breaker is not None and breaker.is_open(endpoint_key):
         observe_llm(model, "circuit_open", 0.0)
-        record_usage(
+        settle_reservation(
             engine,
+            reservation,
             tenant_id=tenant_id,
             model=model,
             purpose=purpose,
@@ -153,6 +160,7 @@ def chat(
             total_tokens=0,
             latency_ms=0,
             status="circuit_open",
+            call_id=call_id,
         )
         raise CircuitOpenError("模型服务连续异常已触发熔断，请稍后重试")
 
@@ -164,6 +172,19 @@ def chat(
             raise RateLimitError("无法校验调用额度") from exc
         if calls > rpm:
             observe_llm(model, "rate_limited", 0.0)
+            settle_reservation(
+                engine,
+                reservation,
+                tenant_id=tenant_id,
+                model=model,
+                purpose=purpose,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=0,
+                status="rate_limited",
+                call_id=call_id,
+            )
             raise RateLimitError("调用超过每分钟上限")
 
     headers: dict[str, str] = {}
@@ -194,8 +215,9 @@ def chat(
             if breaker is not None:
                 breaker.record_failure(endpoint_key)
             observe_llm(model, "timeout", elapsed)
-            record_usage(
+            settle_reservation(
                 engine,
+                reservation,
                 tenant_id=tenant_id,
                 model=model,
                 purpose=purpose,
@@ -204,6 +226,7 @@ def chat(
                 total_tokens=0,
                 latency_ms=int(elapsed * 1000),
                 status="timeout",
+                call_id=call_id,
             )
             raise
         except requests.ConnectionError:
@@ -214,8 +237,9 @@ def chat(
             if breaker is not None:
                 breaker.record_failure(endpoint_key)
             observe_llm(model, "error", elapsed)
-            record_usage(
+            settle_reservation(
                 engine,
+                reservation,
                 tenant_id=tenant_id,
                 model=model,
                 purpose=purpose,
@@ -224,6 +248,7 @@ def chat(
                 total_tokens=0,
                 latency_ms=int(elapsed * 1000),
                 status="connection_error",
+                call_id=call_id,
             )
             raise
 
@@ -240,8 +265,9 @@ def chat(
             if breaker is not None and response.status_code in _BREAKER_STATUS:
                 breaker.record_failure(endpoint_key)
             observe_llm(model, "error", elapsed)
-            record_usage(
+            settle_reservation(
                 engine,
+                reservation,
                 tenant_id=tenant_id,
                 model=model,
                 purpose=purpose,
@@ -250,6 +276,7 @@ def chat(
                 total_tokens=0,
                 latency_ms=int(elapsed * 1000),
                 status=f"http_{response.status_code}",
+                call_id=call_id,
             )
             response.raise_for_status()
 
@@ -260,8 +287,9 @@ def chat(
             breaker.record_success(endpoint_key)
         prompt_t, completion_t, total_t = _extract_tokens(body, system, user, content)
         observe_llm(model, "ok", elapsed, prompt_tokens=prompt_t, completion_tokens=completion_t)
-        record_usage(
+        settle_reservation(
             engine,
+            reservation,
             tenant_id=tenant_id,
             model=model,
             purpose=purpose,
@@ -270,6 +298,7 @@ def chat(
             total_tokens=total_t,
             latency_ms=int(elapsed * 1000),
             status="ok",
+            call_id=call_id,
         )
         log.debug(
             "model=%s tenant=%s ok latency=%.2fs tokens=%d",
@@ -285,8 +314,31 @@ def chat(
 
 def invoke(ctx: RequestContext, alias: str, system: str, user: str, *, purpose: str = "chat") -> str:
     limit = int(ctx.agent.get("monthly_token_limit") or 0)
+    max_output = model_max_output_tokens(alias)
+    if alias in providers():
+        resolved_model = providers()[alias][1]
+        max_output = max_output or model_max_output_tokens(resolved_model)
+    if limit > 0 and max_output is None:
+        observe_llm(alias, "budget_unknown_output", 0.0)
+        raise BudgetExceededError("该模型未配置最大输出 Token，硬限额下禁止调用")
+    estimated = (
+        estimate_tokens(system)
+        + estimate_tokens(user)
+        + int(max_output if max_output is not None else COMPLETION_RESERVE_TOKENS)
+    )
+    call_id = new_call_id()
     try:
-        check_monthly_budget(ctx.conn, ctx.tenant, limit, ctx.timezone)
+        # Atomic reservation: concurrent requests cannot both pass the budget check.
+        reservation = reserve_monthly_budget(
+            ctx.conn,
+            ctx.tenant,
+            limit,
+            ctx.timezone,
+            estimated,
+            model=alias,
+            purpose=purpose,
+            call_id=call_id,
+        )
     except BudgetExceededError:
         observe_llm(alias, "budget_exceeded", 0.0)
         raise
@@ -320,4 +372,6 @@ def invoke(ctx: RequestContext, alias: str, system: str, user: str, *, purpose: 
         breaker=getattr(ctx.app.state, "circuit_breaker", None),
         engine=ctx.app.state.engine,
         purpose=purpose,
+        reservation=reservation,
+        call_id=call_id,
     )

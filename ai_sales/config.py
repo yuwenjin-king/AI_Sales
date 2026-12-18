@@ -12,6 +12,7 @@ import os
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -55,8 +56,11 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     log_format: str = Field(default="")
 
-    # Database & pooling
+    # Database & pooling. ``db_url`` is the least-privilege runtime role;
+    # ``migrate_db_url`` is a separate DDL/migration role used only by the
+    # migration command (and test bootstrap).
     db_url: str = Field(default="")
+    migrate_db_url: str = Field(default="")
     db_pool_size: int = Field(default=10, ge=1, le=200)
     db_max_overflow: int = Field(default=20, ge=0, le=200)
     db_pool_recycle: int = Field(default=1800, ge=60)
@@ -90,6 +94,8 @@ class Settings(BaseSettings):
     models: str = Field(default="")
     model_providers: str = Field(default="")
     model_rpm: int = Field(default=30, ge=0, le=100_000)
+    # Per-token request limit for API-token (Bearer) traffic, shared via Redis.
+    api_token_rpm: int = Field(default=600, ge=0, le=100_000)
     model_retries: int = Field(default=2, ge=0, le=5)
     circuit_fail_threshold: int = Field(default=5, ge=1, le=100)
     circuit_cooldown_seconds: int = Field(default=30, ge=1, le=600)
@@ -162,6 +168,69 @@ class Settings(BaseSettings):
         url = self.resolved_db_url(override)
         return url.startswith(("postgresql://", "postgres://"))
 
+    @staticmethod
+    def _normalize_pg_url(url: str) -> str:
+        if url.startswith("postgres://"):
+            return "postgresql://" + url[len("postgres://") :]
+        return url
+
+    def resolved_migrate_db_url(self, override: str | Path | None = None) -> str:
+        """Resolve the DDL/migration connection URL (separate role in production).
+
+        During local development/tests without an explicit migrate URL the runtime
+        URL is reused. PostgreSQL schemas in tests may carry ``options`` query
+        parameters (per-test search_path); those are inherited by the migration
+        URL when it does not specify its own options.
+        """
+        runtime_url = self.resolved_db_url(override)
+        if not runtime_url.startswith(("postgresql://", "postgres://")):
+            return runtime_url
+        runtime_url = self._normalize_pg_url(runtime_url)
+        migrate = self.migrate_db_url.strip()
+        if not migrate:
+            if self.is_production:
+                raise ConfigError(
+                    "生产环境必须配置独立的 SALES_MIGRATE_DB_URL（迁移账号），"
+                    "应用运行账号不得执行 DDL"
+                )
+            return runtime_url
+        migrate_url = self._normalize_pg_url(migrate)
+        if self.is_production and self.db_role(migrate_url) == self.db_role(runtime_url):
+            raise ConfigError("SALES_MIGRATE_DB_URL 迁移账号必须与 SALES_DB_URL 运行账号分离")
+        # Inherit search_path/options from an override URL (per-test schemas).
+        runtime_parts = urlsplit(runtime_url)
+        migrate_parts = urlsplit(migrate_url)
+        runtime_query = dict(parse_qsl(runtime_parts.query, keep_blank_values=True))
+        migrate_query = dict(parse_qsl(migrate_parts.query, keep_blank_values=True))
+        if runtime_query.get("options") and not migrate_query.get("options"):
+            migrate_query["options"] = runtime_query["options"]
+            migrate_url = urlunsplit(
+                (
+                    migrate_parts.scheme,
+                    migrate_parts.netloc,
+                    migrate_parts.path,
+                    urlencode(migrate_query),
+                    migrate_parts.fragment,
+                )
+            )
+        return migrate_url
+
+    @staticmethod
+    def db_role(url: str) -> str:
+        """Extract the login role (username) from a PostgreSQL URL."""
+        raw = url.strip()
+        if not raw.startswith(("postgresql://", "postgres://")):
+            return ""
+        try:
+            import sqlalchemy as sa
+
+            return str(sa.engine.make_url(raw).username or "")
+        except Exception:
+            parts = urlsplit(raw)
+            if parts.username:
+                return parts.username
+            return ""
+
     def parsed_model_providers(self) -> dict[str, dict[str, Any]]:
         if not self.model_providers.strip():
             return {}
@@ -194,6 +263,10 @@ class Settings(BaseSettings):
                 problems.append("SALES_ENC_KEY 不能与 SALES_SECRET 相同")
             if not db_url.startswith(("postgresql://", "postgres://")):
                 problems.append("生产环境必须通过 SALES_DB_URL 使用 PostgreSQL")
+            elif self.migrate_db_url.strip():
+                migrate_url = self._normalize_pg_url(self.migrate_db_url.strip())
+                if self.db_role(migrate_url) == self.db_role(db_url):
+                    problems.append("SALES_MIGRATE_DB_URL 迁移账号必须与 SALES_DB_URL 运行账号分离")
             if not self.redis_url:
                 log.warning("未配置 SALES_REDIS_URL：登录限流和模型调用额度只在单进程内生效")
             if self.demo_enabled:

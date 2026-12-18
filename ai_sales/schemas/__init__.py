@@ -136,6 +136,8 @@ class UsageSummaryResponse(BaseModel):
     completion_tokens: int
     total_tokens: int
     avg_latency_ms: float
+    pending_reservations: int = 0
+    unknown_reservations: int = 0
     by_model: list[ModelUsageBreakdown]
     recent: list[dict[str, Any]]
 

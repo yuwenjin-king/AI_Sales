@@ -10,11 +10,29 @@ from sqlalchemy.exc import IntegrityError
 
 from ai_sales.config import load_settings
 from ai_sales.core.security import hash_password
-from ai_sales.db import create_db_engine, run_migrations, upsert
+from ai_sales.db import (
+    create_db_engine,
+    create_migration_engine,
+    run_migrations,
+    runtime_role_from_url,
+    upsert,
+    validate_runtime_role,
+)
 from ai_sales.db.tables import member, operator, workspace
 from ai_sales.evals.runner import run_evals
 from ai_sales.services.ai.model_connection import rotate_all
 from ai_sales.services.integrations import rotate_webhook_secrets
+
+
+def _runtime_engine(settings, database: str | None):
+    """Build the least-privilege runtime engine and enforce role separation."""
+    engine = create_db_engine(settings, database)
+    try:
+        validate_runtime_role(engine)
+    except Exception:
+        engine.dispose()
+        raise
+    return engine
 
 
 def build_cli(database: str | None = None) -> click.Group:
@@ -28,7 +46,7 @@ def build_cli(database: str | None = None) -> click.Group:
     def manage_operator(email: str, revoke: bool) -> None:
         """授予或撤销账号的平台运营权限，并立即吊销旧会话。"""
         settings = load_settings()
-        engine = create_db_engine(settings, database)
+        engine = _runtime_engine(settings, database)
         try:
             with engine.begin() as conn:
                 uid = conn.execute(
@@ -54,7 +72,7 @@ def build_cli(database: str | None = None) -> click.Group:
         """使用当前 SALES_ENC_KEY 重新加密所有租户的模型 API Key。"""
         settings = load_settings()
         db_url = settings.resolved_db_url(database)
-        engine = create_db_engine(settings, database)
+        engine = _runtime_engine(settings, database)
         try:
             with engine.begin() as conn:
                 rotated, failed = rotate_all(conn, db_url=db_url, settings=settings)
@@ -68,7 +86,7 @@ def build_cli(database: str | None = None) -> click.Group:
     def rotate_webhook_keys_cmd() -> None:
         """使用当前 SALES_ENC_KEY 重新加密所有 Webhook 签名密钥。"""
         settings = load_settings()
-        engine = create_db_engine(settings, database)
+        engine = _runtime_engine(settings, database)
         try:
             with engine.begin() as conn:
                 rotated, failed = rotate_webhook_secrets(conn, settings=settings)
@@ -80,11 +98,12 @@ def build_cli(database: str | None = None) -> click.Group:
 
     @cli.command("migrate")
     def migrate_cmd() -> None:
-        """运行 Alembic 数据库迁移到最新版本。"""
+        """使用独立迁移账号运行 Alembic 迁移，并授予运行账号最小 DML 权限。"""
         settings = load_settings()
-        engine = create_db_engine(settings, database)
+        runtime_role = runtime_role_from_url(settings.resolved_db_url(database))
+        engine = create_migration_engine(settings, database)
         try:
-            run_migrations(engine)
+            run_migrations(engine, runtime_role=runtime_role)
         finally:
             engine.dispose()
         click.echo("数据库迁移已完成。")
@@ -132,7 +151,7 @@ def build_cli(database: str | None = None) -> click.Group:
         ):
             raise click.ClickException("参数格式无效：请检查企业名、姓名、邮箱及 8-128 位密码")
         settings = load_settings()
-        engine = create_db_engine(settings, database)
+        engine = _runtime_engine(settings, database)
         try:
             with engine.begin() as conn:
                 tid = int(

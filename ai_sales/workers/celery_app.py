@@ -14,7 +14,7 @@ from typing import Any
 from celery import Celery
 
 from ai_sales.config import load_settings, setup_logging
-from ai_sales.db import create_db_engine
+from ai_sales.db import create_db_engine, validate_runtime_role
 from ai_sales.services.delivery import dispatch, schedule
 
 log = logging.getLogger("sales.celery")
@@ -55,7 +55,13 @@ def _get_runtime():
         setup_logging(settings.log_level)
         if _engine_cache.get("engine") is not None:
             _engine_cache["engine"].dispose()
-        _engine_cache["engine"] = create_db_engine(settings)
+        engine = create_db_engine(settings)
+        try:
+            validate_runtime_role(engine)
+        except Exception:
+            engine.dispose()
+            raise
+        _engine_cache["engine"] = engine
         _engine_cache["url"] = url
     return _engine_cache["engine"], settings
 

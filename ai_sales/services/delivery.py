@@ -16,16 +16,17 @@ from email.message import EmailMessage
 from email.utils import make_msgid
 from typing import Any
 
-from sqlalchemy import Engine, and_, exists, insert, select, update
+from sqlalchemy import Engine, exists, insert, select, update
 from sqlalchemy.engine import Connection
 
 from ai_sales.config import Settings, load_settings
-from ai_sales.core.context import smtp_sender
+from ai_sales.core.context import smtp_sender, valid_address
 from ai_sales.core.keys import master_keys
 from ai_sales.core.metrics import observe_delivery
 from ai_sales.core.time import tz_for, utc_now
 from ai_sales.db import apply_for_update, bypass_rls
 from ai_sales.db.tables import customer, delivery, flow, member, message, run, subscription, task, workspace
+from ai_sales.services.common import approval_content_digest, digest_text
 from ai_sales.services.compliance import build_unsubscribe_headers, is_unsubscribed
 from ai_sales.services.crm import scan
 from ai_sales.services.integrations import deliver_pending_webhooks
@@ -34,7 +35,22 @@ log = logging.getLogger("sales.worker")
 POLL_SECONDS = 30
 
 
-def enqueue(conn: Connection, tid: int, address: str, revision: int, epoch: int, gap: int) -> None:
+def enqueue(
+    conn: Connection,
+    tid: int,
+    address: str,
+    revision: int,
+    epoch: int,
+    gap: int,
+    *,
+    approval_id: int | None = None,
+    approval_version: int | None = None,
+    recipient: str = "",
+    channel: str = "email",
+    content_digest: str = "",
+    sender_config_version: int | None = None,
+) -> None:
+    domain = address.split("@")[1] if "@" in address else "localhost"
     conn.execute(
         insert(delivery).values(
             task_id=tid,
@@ -44,7 +60,13 @@ def enqueue(conn: Connection, tid: int, address: str, revision: int, epoch: int,
             epoch=epoch,
             gap=gap,
             updated=utc_now(),
-            reference=make_msgid(domain=address.split("@")[1]),
+            reference=make_msgid(domain=domain),
+            approval_id=approval_id,
+            approval_version=approval_version,
+            recipient=recipient,
+            channel=channel,
+            content_digest=content_digest,
+            sender_config_version=sender_config_version,
         )
     )
 
@@ -185,8 +207,11 @@ def dispatch(
             now_utc = utc_now()
             conn.execute(
                 update(delivery)
-                .where(delivery.c.status == "sending", delivery.c.updated < now_utc - timedelta(minutes=5))
-                .values(status="unknown")
+                .where(
+                    delivery.c.status == "sending",
+                    delivery.c.updated < now_utc - timedelta(minutes=5),
+                )
+                .values(status="unknown", updated=now_utc)
             )
             queued_stmt = (
                 select(delivery.c.task_id)
@@ -202,33 +227,57 @@ def dispatch(
             row = (
                 conn.execute(
                     select(
-                        delivery,
-                        message.c.recipient,
+                        delivery.c.task_id,
+                        delivery.c.sender.label("delivery_sender"),
+                        delivery.c.status,
+                        delivery.c.revision,
+                        delivery.c.epoch,
+                        delivery.c.gap,
+                        delivery.c.reference,
+                        delivery.c.resolution,
+                        delivery.c.updated,
+                        delivery.c.approval_id,
+                        delivery.c.approval_version,
+                        delivery.c.recipient.label("delivery_recipient"),
+                        delivery.c.channel.label("delivery_channel"),
+                        delivery.c.content_digest.label("delivery_digest"),
+                        delivery.c.sender_config_version.label("delivery_sender_version"),
+                        message.c.id.label("message_id"),
+                        message.c.version.label("message_version"),
+                        message.c.customer_id.label("message_customer_id"),
+                        message.c.approver,
+                        message.c.approver_id,
+                        message.c.recipient.label("message_recipient"),
+                        message.c.channel.label("message_channel"),
+                        message.c.sender.label("message_sender"),
+                        message.c.sender_config_revision,
                         message.c.subject,
                         message.c.body,
+                        message.c.subject_digest,
+                        message.c.body_digest,
+                        message.c.content_digest.label("message_digest"),
+                        message.c.invalidated_at,
                         task.c.customer_id,
                         task.c.tenant_id,
+                        task.c.state.label("task_state"),
+                        task.c.version.label("task_version"),
                         workspace.c.enabled,
                         workspace.c.revision.label("current_revision"),
                         workspace.c.timezone,
                         customer.c.blocked,
                         customer.c.email,
+                        customer.c.owner.label("customer_owner"),
+                        member.c.id.label("member_id"),
                         member.c.active,
                         member.c.epoch.label("current_epoch"),
+                        member.c.email.label("member_email"),
                     )
                     .select_from(
                         delivery.join(message, message.c.task_id == delivery.c.task_id)
                         .join(task, task.c.id == delivery.c.task_id)
                         .join(workspace, workspace.c.id == task.c.tenant_id)
                         .join(customer, customer.c.id == task.c.customer_id)
-                        .outerjoin(
-                            member,
-                            and_(
-                                member.c.tenant_id == workspace.c.id,
-                                member.c.email == customer.c.owner,
-                                member.c.email == message.c.approver,
-                            ),
-                        )
+                        .outerjoin(member, member.c.id == message.c.approver_id)
                     )
                     .where(delivery.c.task_id == claimed_id)
                 )
@@ -238,24 +287,65 @@ def dispatch(
             if not row:
                 return None, False
             row_dict = dict(row)
+            # smtp()/finish() consume canonical keys; keep the labelled binding
+            # columns intact for the validation below while exposing the
+            # approved snapshot as sender/recipient for delivery.
+            row_dict["sender"] = row_dict["message_sender"]
+            row_dict["recipient"] = row_dict["message_recipient"]
+            tenant_id = int(row_dict["tenant_id"])
+            expected_digest = approval_content_digest(
+                recipient=row_dict["message_recipient"],
+                channel=row_dict["message_channel"],
+                subject=row_dict["subject"],
+                body=row_dict["body"],
+            )
+            current_sender = smtp_sender(tenant_id)
             paused = conn.execute(
                 select(subscription.c.tenant_id).where(
-                    subscription.c.tenant_id == row_dict["tenant_id"],
+                    subscription.c.tenant_id == tenant_id,
                     subscription.c.paused == 1,
                 )
             ).first()
+            valid_binding = (
+                row_dict["message_id"] is not None
+                and row_dict["invalidated_at"] is None
+                and row_dict["task_state"] == "approved"
+                and row_dict["approval_id"] == row_dict["message_id"]
+                and row_dict["approval_version"]
+                == row_dict["message_version"]
+                == row_dict["task_version"]
+                and row_dict["message_customer_id"] == row_dict["customer_id"]
+                and row_dict["delivery_channel"] == "email"
+                and valid_address(str(row_dict["message_recipient"]))
+                and row_dict["delivery_recipient"]
+                == row_dict["message_recipient"]
+                == row_dict["email"]
+                and row_dict["delivery_channel"] == row_dict["message_channel"] == "email"
+                and row_dict["message_digest"] == expected_digest
+                and row_dict["delivery_digest"] == expected_digest
+                and row_dict["subject_digest"] == digest_text(row_dict["subject"])
+                and row_dict["body_digest"] == digest_text(row_dict["body"])
+                and row_dict["message_sender"] == row_dict["delivery_sender"] == current_sender
+                and bool(current_sender)
+                and row_dict["sender_config_revision"] == row_dict["current_revision"]
+                and row_dict["delivery_sender_version"] == row_dict["current_revision"]
+                and row_dict["approver"] == row_dict["customer_owner"]
+                and row_dict["approver_id"] is not None
+                and row_dict["member_id"] == row_dict["approver_id"]
+                and bool(row_dict["active"])
+                and row_dict["member_email"] == row_dict["customer_owner"]
+                and row_dict["member_id"] is not None
+            )
             if (
                 paused
                 or not row_dict["enabled"]
-                or not row_dict["active"]
+                or not valid_binding
                 or row_dict["blocked"]
-                or is_unsubscribed(conn, int(row_dict["tenant_id"]), row_dict["recipient"])
-                or row_dict["email"] != row_dict["recipient"]
+                or is_unsubscribed(conn, tenant_id, row_dict["delivery_recipient"])
                 or row_dict["epoch"] != row_dict["current_epoch"]
                 or row_dict["revision"] != row_dict["current_revision"]
-                or smtp_sender(int(row_dict["tenant_id"])) != row_dict["sender"]
             ):
-                finish(conn, row_dict, "cancelled", now_utc)
+                finish(conn, row_dict, "cancelled", now_utc, resolution="发送前复核未通过")
                 return None, True
             finish(conn, row_dict, "sending", now_utc)
             return row_dict, True
@@ -293,7 +383,9 @@ def dispatch(
         smtplib.SMTPDataError,
     ):
         status = "failed"
-    except (OSError, ValueError, KeyError):
+    except (TimeoutError, OSError, ValueError, KeyError, smtplib.SMTPException):
+        # The provider may or may not have accepted the message. Never auto-resend;
+        # leave it in manual review (``unknown``) until a human resolves it.
         status = "unknown"
 
     if isinstance(engine_or_conn, Engine):
@@ -303,7 +395,6 @@ def dispatch(
         with engine_or_conn.begin():
             _finalize(engine_or_conn, row_dict, status)
     return True
-
 
 def tick(
     engine: Engine,

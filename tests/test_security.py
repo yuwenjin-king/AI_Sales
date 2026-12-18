@@ -13,7 +13,7 @@ from ai_sales.app import create_app
 from ai_sales.config import ROOT_DIR, ConfigError, load_settings
 from ai_sales.core.context import require_csrf
 from ai_sales.core.security import hash_password, make_unsubscribe_token, sign_webhook, verify_password
-from ai_sales.db import upsert
+from ai_sales.db import set_rls_tenant, upsert
 from ai_sales.db.tables import workspace
 from ai_sales.services import delivery as delivery_service
 from ai_sales.services.ai.model_connection import credentials, rotate_all, save_connection
@@ -264,11 +264,13 @@ def test_legacy_secret_still_decrypts_and_rotates(app, monkeypatch):
     monkeypatch.delenv("SALES_ENC_KEYS_PREVIOUS", raising=False)
     monkeypatch.setenv("SALES_SECRET", STRONG)
     with app.state.engine.begin() as conn:
+        set_rls_tenant(conn, 3)
         save_connection(conn, 3, base, ["gpt-x"], "sk-legacy", db_url=db_url)
 
     # Split keys: old session secret still decrypts prior to rotation.
     monkeypatch.setenv("SALES_ENC_KEY", OTHER)
     with app.state.engine.begin() as conn:
+        set_rls_tenant(conn, 3)
         assert credentials(conn, 3, "gpt-x", db_url=db_url)[2] == "sk-legacy"
         rotated, failed = rotate_all(conn, db_url=db_url)
         assert rotated == [3] and not failed
@@ -276,14 +278,18 @@ def test_legacy_secret_still_decrypts_and_rotates(app, monkeypatch):
     # After rotation, changing session secret does not affect decryption.
     monkeypatch.setenv("SALES_SECRET", "c" * 40)
     with app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         assert credentials(conn, 3, "gpt-x", db_url=db_url)[2] == "sk-legacy"
 
     # Retiring SALES_ENC_KEY works via SALES_ENC_KEYS_PREVIOUS.
     monkeypatch.setenv("SALES_ENC_KEY", "d" * 40)
-    with app.state.engine.connect() as conn, pytest.raises(ValueError):
-        credentials(conn, 3, "gpt-x", db_url=db_url)
+    with app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
+        with pytest.raises(ValueError):
+            credentials(conn, 3, "gpt-x", db_url=db_url)
     monkeypatch.setenv("SALES_ENC_KEYS_PREVIOUS", OTHER)
     with app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         assert credentials(conn, 3, "gpt-x", db_url=db_url)[2] == "sk-legacy"
 
 
@@ -385,3 +391,37 @@ def test_worker_loop_stops_on_signal(app):
         assert not thread.is_alive() and calls == [1]
     finally:
         delivery_service.tick = original
+
+
+def test_postgres_rls_enforces_tenant_isolation(app):
+    """Under a non-superuser PostgreSQL role, FORCE RLS blocks cross-tenant raw SQL."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import ProgrammingError
+
+    if app.state.engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL-only RLS verification")
+    with app.state.engine.connect() as conn:
+        is_super = conn.execute(text("SELECT current_setting('is_superuser')")).scalar()
+    if is_super == "on":
+        pytest.skip("Superusers bypass RLS; run as NOSUPERUSER NOBYPASSRLS role")
+
+    with TestClient(app, follow_redirects=False) as client:
+        register(client, email="t3@example.org")
+        raw = ",".join(FIELDS) + "\n隔离客户,李总,iso@example.com,2020-01-01,演示"
+        post(client, "/import", file=(io.BytesIO(raw.encode()), "c.csv"))
+
+    # Tenant 4 sees 0 rows from tenant 3 even without a WHERE clause.
+    with app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 4)
+        visible = conn.execute(text("SELECT count(*) FROM customer")).scalar()
+    assert visible == 0
+
+    # Tenant 4 cannot INSERT a row claiming tenant_id = 3.
+    with pytest.raises(ProgrammingError), app.state.engine.begin() as conn:
+        set_rls_tenant(conn, 4)
+        conn.execute(
+            text(
+                "INSERT INTO customer(tenant_id,owner,company,contact,email,due,note) "
+                "VALUES(3,'x@e.com','Co','C','x@e.com','2020-01-01','n')"
+            )
+        )

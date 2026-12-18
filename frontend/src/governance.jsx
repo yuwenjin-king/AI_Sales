@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useApp, Field, Table } from "./common";
+import { useApp, Field, Table, fetchJson } from "./common";
 
 const EVENT_LABELS = {
   "task.approved": "任务审批完成 (task.approved)",
@@ -21,8 +21,8 @@ export function Governance() {
       const qs = new URLSearchParams({ page: String(page), page_size: "20" });
       if (action.trim()) qs.set("action", action.trim());
       const [u, a] = await Promise.all([
-        fetch("/api/v1/usage").then((r) => r.json()),
-        fetch("/api/v1/audit?" + qs).then((r) => r.json()),
+        fetchJson("usage"),
+        fetchJson("audit?" + qs),
       ]);
       setUsage(u);
       setAudit(a);
@@ -178,8 +178,8 @@ export function Integrations() {
     try {
       setErr("");
       const [t, w] = await Promise.all([
-        fetch("/api/v1/tokens").then((r) => r.json()),
-        fetch("/api/v1/webhooks").then((r) => r.json()),
+        fetchJson("tokens"),
+        fetchJson("webhooks"),
       ]);
       setTokens(t.items || []);
       setWebhooks(w.items || []);

@@ -117,3 +117,51 @@ export function Table({ headers, rows }) {
 export function Empty({ rows, text = "暂无记录" }) {
   return !rows.length ? <section>{text}</section> : null;
 }
+export async function fetchJson(path, options) {
+  const res = await fetch("/api/v1/" + path, options);
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+  if (!res.ok) {
+    if (res.status === 401) location.hash = "login";
+    throw Object.assign(new Error(data.message || `请求失败（HTTP ${res.status}）`), {
+      status: res.status,
+      result: data,
+    });
+  }
+  return data;
+}
+export function Pager({ meta, base }) {
+  if (!meta || meta.pages <= 1) return null;
+  const page = meta.page || 1;
+  return (
+    <div className="line pager">
+      <small>
+        第 {page} / {meta.pages} 页 · 共 {meta.total} 条
+      </small>
+      <div className="btn-group">
+        {page > 1 ? (
+          <a className="btn-secondary" href={`#${base}?page=${page - 1}`}>
+            上一页
+          </a>
+        ) : (
+          <button className="soft" disabled>
+            上一页
+          </button>
+        )}
+        {page < meta.pages ? (
+          <a className="btn-secondary" href={`#${base}?page=${page + 1}`}>
+            下一页
+          </a>
+        ) : (
+          <button className="soft" disabled>
+            下一页
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -11,6 +11,7 @@ import time
 import requests
 from ai_sales.app import create_app
 from ai_sales.cli import build_cli
+from ai_sales.db import set_rls_tenant
 from ai_sales.evals.runner import run_evals
 from ai_sales.services.ai.copilot import _build_tfidf_index, retrieve
 from ai_sales.services.common import FIELDS
@@ -260,6 +261,7 @@ def test_tfidf_retrieval_index_cache(client):
 
     _build_tfidf_index.cache_clear()
     with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         first = retrieve(conn, 3, "权限管理")
         second = retrieve(conn, 3, "审批流")
         info = _build_tfidf_index.cache_info()
@@ -270,6 +272,7 @@ def test_tfidf_retrieval_index_cache(client):
     post(client, "/knowledge", title="私有化部署", keyword="私有化", content="支持容器和离线部署。")
     post(client, "/knowledge", id=2)
     with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         third = retrieve(conn, 3, "私有化")
         info_after = _build_tfidf_index.cache_info()
     assert third[0]["title"] == "私有化部署"
@@ -290,3 +293,72 @@ def test_offline_ai_evals_and_cli():
     assert res.exit_code == 0
     parsed = json.loads(res.output)
     assert parsed["ok"] is True and parsed["passed"] == parsed["total"]
+
+
+def test_audit_log_is_immutable_in_db(client):
+    """Database triggers prevent UPDATE and DELETE on audit_log (SQLite & PostgreSQL)."""
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.exc import DatabaseError
+
+    register(client)
+    with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
+        aid = conn.execute(text("SELECT id FROM audit_log LIMIT 1")).scalar()
+    assert aid is not None
+
+    with pytest.raises(DatabaseError), client.app.state.engine.begin() as conn:
+        set_rls_tenant(conn, 3)
+        conn.execute(text("UPDATE audit_log SET action = 'tampered' WHERE id = :id"), {"id": aid})
+
+    with pytest.raises(DatabaseError), client.app.state.engine.begin() as conn:
+        set_rls_tenant(conn, 3)
+        conn.execute(text("DELETE FROM audit_log WHERE id = :id"), {"id": aid})
+
+
+def test_llm_budget_pending_reservation_blocks_concurrent_call(client, monkeypatch):
+    """An in-flight (pending) reservation must count against the monthly budget.
+
+    This is the atomicity property the old check-then-act flow lacked: a second
+    request arriving while the first LLM call is still running must be refused
+    before it can send anything to the provider.
+    """
+    monkeypatch.setenv("SALES_MODEL_URL", "https://example.invalid/chat/completions")
+    monkeypatch.setenv("SALES_MODELS", "reserve-model")
+    register(client)
+    post(client, "/agent", agent="顾问", tone="专业", model="reserve-model", enabled="on")
+    upload_one(client)
+    post(client, "/api/v1/usage/budget", monthly_token_limit=300)
+
+    # Simulate an in-flight call: a pending reservation already holding 400 tokens.
+    from ai_sales.core.time import utc_now
+    from ai_sales.db import bypass_rls
+    from ai_sales.db.tables import llm_usage
+    from sqlalchemy import insert
+
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        conn.execute(
+            insert(llm_usage).values(
+                tenant_id=3,
+                model="reserve-model",
+                purpose="chat",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=400,
+                latency_ms=0,
+                status="pending",
+                created_at=utc_now(),
+            )
+        )
+
+    called = []
+
+    def fake_post(url, **kwargs):
+        called.append(url)
+        raise AssertionError("budget-exceeded call must not reach the provider")
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    resp = post(client, "/tasks/1/generate", version=1)
+    assert resp.status_code == 302  # safe failure page, draft untouched
+    assert not called
+    assert "生成失败" in resp.headers["location"] or "task=1" in resp.headers["location"]

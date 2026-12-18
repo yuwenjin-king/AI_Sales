@@ -274,6 +274,15 @@ def transfer_member_customers(
         )
         task_ids = select(task.c.id).where(task.c.tenant_id == tenant_id, task.c.customer_id.in_(cids))
         conn.execute(
+            update(message)
+            .where(
+                message.c.tenant_id == tenant_id,
+                message.c.task_id.in_(task_ids),
+                message.c.invalidated_at.is_(None),
+            )
+            .values(invalidated_at=utc_now(), invalidation_reason="customer_transfer")
+        )
+        conn.execute(
             update(delivery)
             .where(delivery.c.status == "queued", delivery.c.task_id.in_(task_ids))
             .values(status="cancelled", updated=utc_now())
@@ -307,7 +316,13 @@ def erase_customer_pii(conn: Connection, tenant_id: int, cid: int) -> None:
     conn.execute(
         update(message)
         .where(message.c.tenant_id == tenant_id, message.c.task_id.in_(task_ids))
-        .values(recipient=placeholder_email, body="[已按合规要求擦除]")
+        .values(
+            recipient=placeholder_email,
+            body="[已按合规要求擦除]",
+            content_digest="",
+            subject_digest="",
+            body_digest="",
+        )
     )
     conn.execute(
         update(customer)

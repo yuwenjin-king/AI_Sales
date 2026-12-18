@@ -26,7 +26,7 @@ from ai_sales.core.errors import BadRequestError, ConflictError, NotFoundError
 from ai_sales.core.security import sign_webhook
 from ai_sales.core.time import format_local, utc_now
 from ai_sales.db import apply_for_update, bypass_rls, set_rls_tenant
-from ai_sales.db.tables import api_token, webhook_delivery, webhook_endpoint
+from ai_sales.db.tables import api_token, webhook_attempt, webhook_delivery, webhook_endpoint
 
 log = logging.getLogger("sales.integrations")
 
@@ -347,13 +347,20 @@ def _post_webhook_pinned(url: str, body: bytes, headers: dict[str, str]) -> int:
         raw.close()
 
 
-def _build_delivery_body(event_name: str, tenant_id: int, payload: dict[str, Any]) -> bytes:
+def _build_delivery_body(
+    event_name: str,
+    tenant_id: int,
+    payload: dict[str, Any],
+    *,
+    event_id: str | None = None,
+    timestamp: str | None = None,
+) -> bytes:
     return json.dumps(
         {
-            "id": uuid.uuid4().hex,
+            "id": event_id or uuid.uuid4().hex,
             "event": event_name,
             "tenant_id": tenant_id,
-            "timestamp": utc_now().isoformat(timespec="seconds"),
+            "timestamp": timestamp or utc_now().isoformat(timespec="seconds"),
             "data": payload,
         },
         ensure_ascii=False,
@@ -361,22 +368,39 @@ def _build_delivery_body(event_name: str, tenant_id: int, payload: dict[str, Any
 
 
 def _attempt_delivery(
-    keys: list[bytes], row: dict[str, Any], event_name: str, payload: dict[str, Any]
+    keys: list[bytes],
+    row: dict[str, Any],
+    event_name: str,
+    payload: dict[str, Any],
+    *,
+    event_id: str | None = None,
+    attempt_id: str | None = None,
 ) -> tuple[int | None, str]:
-    """Send one signed webhook POST; returns ``(status_code, error)``."""
+    """Send one signed webhook POST; returns ``(status_code, error)``.
+
+    Retries reuse ``event_id`` (also the body ``id``) while each attempt gets an
+    independent ``attempt_id`` so downstream receivers can deduplicate the event
+    yet audit every delivery attempt.
+    """
     tenant_id = int(row["tenant_id"])
     url = str(row["url"])
+    resolved_event_id = event_id or str(row.get("event_id") or "") or uuid.uuid4().hex
+    resolved_attempt_id = attempt_id or uuid.uuid4().hex
     try:
         signing_secret = (
             _webhook_ciphers(tenant_id, url, keys)
             .decrypt(str(row["signing_secret"]).encode("ascii"))
             .decode("utf-8")
         )
-        body = _build_delivery_body(event_name, tenant_id, payload)
+        body = _build_delivery_body(
+            event_name, tenant_id, payload, event_id=resolved_event_id
+        )
         headers = {
             "Content-Type": "application/json",
             "X-AISales-Event": event_name,
-            "X-AISales-Delivery": uuid.uuid4().hex,
+            "X-AISales-Event-Id": resolved_event_id,
+            "X-AISales-Delivery": resolved_attempt_id,
+            "X-AISales-Attempt-Id": resolved_attempt_id,
             "X-AISales-Signature": "sha256=" + sign_webhook(signing_secret, body),
         }
         status_code = _post_webhook_pinned(url, body, headers)
@@ -407,6 +431,8 @@ def _finalize_queue_row(
     delivery_row: dict[str, Any],
     status_code: int | None,
     error_msg: str,
+    *,
+    attempt_id: str | None = None,
 ) -> dict[str, Any]:
     """Persist the outcome of one attempt: delivered, retryable, or dead."""
     now = utc_now()
@@ -419,6 +445,7 @@ def _finalize_queue_row(
     else:
         delay = RETRY_DELAYS_SECONDS[min(attempts, len(RETRY_DELAYS_SECONDS)) - 1]
         new_status, next_attempt = "pending", now + timedelta(seconds=delay)
+    resolved_attempt_id = attempt_id or uuid.uuid4().hex
     with engine.begin() as conn, bypass_rls(conn):
         conn.execute(
             update(webhook_delivery)
@@ -431,14 +458,31 @@ def _finalize_queue_row(
                 attempts=attempts,
                 last_status=status_code,
                 last_error=error_msg,
+                last_attempt_id=resolved_attempt_id,
                 next_attempt_at=next_attempt,
                 updated_at=now,
+            )
+        )
+        conn.execute(
+            insert(webhook_attempt).values(
+                tenant_id=int(delivery_row["tenant_id"]),
+                delivery_id=int(delivery_row["id"]),
+                attempt_id=resolved_attempt_id,
+                status_code=status_code,
+                error=error_msg[:255],
+                attempted_at=now,
             )
         )
     _record_endpoint_status(
         engine, int(delivery_row["tenant_id"]), int(delivery_row["endpoint_id"]), status_code, error_msg
     )
-    return {"ok": delivered, "status": status_code, "error": error_msg}
+    return {
+        "ok": delivered,
+        "status": status_code,
+        "error": error_msg,
+        "attempt_id": resolved_attempt_id,
+        "event_id": str(delivery_row.get("event_id") or ""),
+    }
 
 
 def _claim_pending_webhook(engine: Engine) -> tuple[dict[str, Any] | None, bool]:
@@ -506,11 +550,89 @@ def deliver_pending_webhooks(engine: Engine, keys: list[bytes], *, limit: int = 
         did_work = True
         if row is None:
             continue
+        attempt_id = uuid.uuid4().hex
+        event_id = str(row.get("event_id") or "") or f"legacy-{row['id']}"
         status_code, error_msg = _attempt_delivery(
-            keys, row, str(row["event"]), json.loads(str(row["payload"]))
+            keys,
+            row,
+            str(row["event"]),
+            json.loads(str(row["payload"])),
+            event_id=event_id,
+            attempt_id=attempt_id,
         )
-        _finalize_queue_row(engine, row, status_code, error_msg)
+        _finalize_queue_row(engine, row, status_code, error_msg, attempt_id=attempt_id)
     return did_work
+
+
+def _enqueue_event_conn(
+    conn: Connection,
+    tenant_id: int,
+    event_name: str,
+    payload: dict[str, Any],
+    *,
+    event_id: str | None = None,
+) -> tuple[list[tuple[int, dict[str, Any]]], str]:
+    """Insert durable webhook deliveries in the caller's transaction/connection.
+
+    Returns ``(inserted_rows, event_id)``. No network I/O is performed here, so
+    an outer transaction rollback removes every outbound event atomically with
+    the business state change.
+    """
+    set_rls_tenant(conn, tenant_id)
+    rows = (
+        conn.execute(
+            select(webhook_endpoint).where(
+                webhook_endpoint.c.tenant_id == tenant_id,
+                webhook_endpoint.c.enabled == 1,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    targets = [dict(r) for r in rows if event_name in {e.strip() for e in str(r["events"]).split(",")}]
+    if not targets:
+        return [], event_id or uuid.uuid4().hex
+
+    serialized = json.dumps(payload, ensure_ascii=False)
+    if len(serialized) > MAX_PAYLOAD_CHARS:
+        log.warning("Webhook 载荷过长已截断拒绝 tenant=%s event=%s", tenant_id, event_name)
+        return [], event_id or uuid.uuid4().hex
+    resolved_event_id = event_id or uuid.uuid4().hex
+    now = utc_now()
+    inserted: list[tuple[int, dict[str, Any]]] = []
+    for target in targets:
+        delivery_id = int(
+            conn.execute(
+                insert(webhook_delivery)
+                .values(
+                    tenant_id=tenant_id,
+                    endpoint_id=int(target["id"]),
+                    event=event_name,
+                    event_id=resolved_event_id,
+                    payload=serialized,
+                    status="pending",
+                    next_attempt_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+                .returning(webhook_delivery.c.id)
+            ).scalar_one()
+        )
+        inserted.append((delivery_id, target))
+    return inserted, resolved_event_id
+
+
+def enqueue_event(
+    conn: Connection,
+    tenant_id: int,
+    event_name: str,
+    payload: dict[str, Any],
+    *,
+    event_id: str | None = None,
+) -> list[int]:
+    """Transactionally enqueue outbound webhook rows; caller commits/rolls back."""
+    inserted, _ = _enqueue_event_conn(conn, tenant_id, event_name, payload, event_id=event_id)
+    return [delivery_id for delivery_id, _ in inserted]
 
 
 def dispatch_event(
@@ -528,48 +650,10 @@ def dispatch_event(
     bounded exponential retries. ``sync=True`` (test button / tests) also
     performs the HTTP attempt immediately and returns per-endpoint results.
     """
-    with engine.connect() as conn:
-        set_rls_tenant(conn, tenant_id)
-        rows = (
-            conn.execute(
-                select(webhook_endpoint).where(
-                    webhook_endpoint.c.tenant_id == tenant_id,
-                    webhook_endpoint.c.enabled == 1,
-                )
-            )
-            .mappings()
-            .all()
-        )
-    targets = [dict(r) for r in rows if event_name in {e.strip() for e in str(r["events"]).split(",")}]
-    if not targets:
-        return []
-
-    serialized = json.dumps(payload, ensure_ascii=False)
-    if len(serialized) > MAX_PAYLOAD_CHARS:
-        log.warning("Webhook 载荷过长已截断拒绝 tenant=%s event=%s", tenant_id, event_name)
-        return []
-    now = utc_now()
-    inserted: list[tuple[int, dict[str, Any]]] = []
     with engine.begin() as conn:
-        set_rls_tenant(conn, tenant_id)
-        for target in targets:
-            delivery_id = int(
-                conn.execute(
-                    insert(webhook_delivery)
-                    .values(
-                        tenant_id=tenant_id,
-                        endpoint_id=int(target["id"]),
-                        event=event_name,
-                        payload=serialized,
-                        status="pending",
-                        next_attempt_at=now,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    .returning(webhook_delivery.c.id)
-                ).scalar_one()
-            )
-            inserted.append((delivery_id, target))
+        inserted, event_id = _enqueue_event_conn(conn, tenant_id, event_name, payload)
+    if not inserted:
+        return []
 
     if not sync:
         return []
@@ -592,9 +676,15 @@ def dispatch_event(
             "endpoint_id": int(target["id"]),
             "attempts": 0,
             "max_attempts": 1,
+            "event_id": event_id,
         }
-        status_code, error_msg = _attempt_delivery(keys, target, event_name, payload)
-        results.append(_finalize_queue_row(engine, queue_row, status_code, error_msg))
+        attempt_id = uuid.uuid4().hex
+        status_code, error_msg = _attempt_delivery(
+            keys, target, event_name, payload, event_id=event_id, attempt_id=attempt_id
+        )
+        results.append(
+            _finalize_queue_row(engine, queue_row, status_code, error_msg, attempt_id=attempt_id)
+        )
     return results
 
 

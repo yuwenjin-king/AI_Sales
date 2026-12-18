@@ -18,6 +18,7 @@ from ai_sales.core.context import (
     require_roles,
 )
 from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError
+from ai_sales.core.metrics import observe_llm
 from ai_sales.db.tables import model_connection, workspace
 from ai_sales.routers.workspace import MODEL_SCENARIOS
 from ai_sales.schemas import MessageResponse, ModelSettingsResponse, ModelTestResponse
@@ -34,6 +35,14 @@ from ai_sales.services.ai.model_connection import (
     validate_models,
 )
 from ai_sales.services.ai.policy import INTENTS, TOOLS
+from ai_sales.services.ai.usage import (
+    COMPLETION_RESERVE_TOKENS,
+    BudgetExceededError,
+    estimate_tokens,
+    model_max_output_tokens,
+    new_call_id,
+    reserve_monthly_budget,
+)
 from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import invalidate_workspace
 
@@ -103,6 +112,32 @@ def test_model(
     failure = "模型未返回有效的四字段邮件草稿"
 
     def call(_alias: str, prompt: str, note: str) -> str:
+        limit = int(ctx.agent.get("monthly_token_limit") or 0)
+        max_output = model_max_output_tokens(model)
+        if limit > 0 and max_output is None:
+            observe_llm(model, "budget_unknown_output", 0.0)
+            raise BudgetExceededError("该模型未配置最大输出 Token，硬限额下禁止调用")
+        estimated = (
+            estimate_tokens(prompt)
+            + estimate_tokens(note)
+            + int(max_output if max_output is not None else COMPLETION_RESERVE_TOKENS)
+        )
+        call_id = new_call_id()
+        try:
+            reservation = reserve_monthly_budget(
+                ctx.conn,
+                ctx.tenant,
+                limit,
+                ctx.timezone,
+                estimated,
+                model=model,
+                purpose="probe",
+                call_id=call_id,
+            )
+        except BudgetExceededError:
+            observe_llm(model, "budget_exceeded", 0.0)
+            raise
+        ctx.release_tx()
         return chat(
             *target,
             prompt,
@@ -114,6 +149,8 @@ def test_model(
             breaker=getattr(ctx.app.state, "circuit_breaker", None),
             engine=ctx.app.state.engine,
             purpose="probe",
+            reservation=reservation,
+            call_id=call_id,
         )
 
     try:
@@ -136,7 +173,7 @@ def test_model(
                 write_question(ctx, model, note, intent, call=call)
                 stages.append("问句检查通过")
                 detail = "Agent 场景通过"
-    except (RateLimitError, CircuitOpenError) as exc:
+    except (RateLimitError, CircuitOpenError, BudgetExceededError) as exc:
         error = str(exc)
     except requests.Timeout:
         error = "连接或响应超时，请稍后重试"

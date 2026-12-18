@@ -22,8 +22,10 @@ from ai_sales.core.errors import (
     ForbiddenError,
     PausedWorkspaceError,
     RedirectError,
+    TooManyRequestsError,
     UnauthorizedError,
 )
+from ai_sales.core.security import Throttle
 from ai_sales.core.session import ensure_csrf_token, verify_csrf_token
 from ai_sales.core.time import utc_now
 from ai_sales.db import acquire_tenant_lock, bypass_rls, set_rls_tenant
@@ -250,6 +252,14 @@ def _resolve_api_token(request: Request, conn: Connection) -> dict[str, Any] | N
     scopes = {s.strip() for s in str(row["scopes"]).split(",") if s.strip()}
     if request.method not in ("GET", "HEAD", "OPTIONS") and "write" not in scopes:
         raise ForbiddenError("该 API Token 仅限只读访问")
+
+    # Per-token request throttling (login/register style fixed window, Redis-backed).
+    throttle: Throttle = request.app.state.throttle
+    limit = int(getattr(request.app.state.settings, "api_token_rpm", 600))
+    rules = [("api-token", f"id:{row['token_id']}", limit, 60)]
+    if throttle.blocked(rules):
+        raise TooManyRequestsError("该 API Token 请求过于频繁，请稍后再试")
+    throttle.hit(rules)
 
     record = dict(row)
     request.state.api_token_record = record

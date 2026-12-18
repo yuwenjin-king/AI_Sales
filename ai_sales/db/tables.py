@@ -109,17 +109,28 @@ message = Table(
     Column("id", PK_INT, primary_key=True, autoincrement=True),
     Column("tenant_id", PK_INT, nullable=False),
     Column("task_id", PK_INT, nullable=False, unique=True),
+    Column("customer_id", PK_INT, nullable=True),
     Column("approver", String(255), nullable=False),
+    Column("approver_id", PK_INT, nullable=True),
     Column("recipient", String(255), nullable=False),
+    Column("channel", String(16), nullable=False, server_default="email"),
+    Column("sender", String(255), nullable=False, server_default=""),
+    Column("sender_config_revision", Integer, nullable=False, server_default="1"),
     Column("subject", Text, nullable=False),
     Column("body", Text, nullable=False),
+    Column("subject_digest", String(64), nullable=False, server_default=""),
+    Column("body_digest", String(64), nullable=False, server_default=""),
+    Column("content_digest", String(64), nullable=False, server_default=""),
     Column("version", Integer, nullable=False),
     Column("approved_at", TZDateTime(), nullable=False),
+    Column("invalidated_at", TZDateTime(), nullable=True),
+    Column("invalidation_reason", String(120), nullable=False, server_default=""),
     ForeignKeyConstraint(
         ["tenant_id", "task_id"],
         ["task.tenant_id", "task.id"],
         name="fk_message_task",
     ),
+    UniqueConstraint("tenant_id", "task_id", "version", name="uq_message_task_version"),
 )
 Index("ix_message_tenant_approver_id", message.c.tenant_id, message.c.approver, message.c.id)
 Index("ix_message_tenant_approved_at", message.c.tenant_id, message.c.approved_at)
@@ -184,6 +195,12 @@ delivery = Table(
     Column("updated", TZDateTime(), nullable=False),
     Column("reference", String(255), nullable=False, unique=True),
     Column("resolution", Text, nullable=True),
+    Column("approval_id", Integer, nullable=True),
+    Column("approval_version", Integer, nullable=True),
+    Column("recipient", String(255), nullable=False, server_default=""),
+    Column("channel", String(16), nullable=False, server_default="email"),
+    Column("content_digest", String(64), nullable=False, server_default=""),
+    Column("sender_config_version", Integer, nullable=True),
 )
 Index("delivery_status", delivery.c.status)
 Index("ix_delivery_status_updated", delivery.c.status, delivery.c.updated)
@@ -454,6 +471,7 @@ llm_usage = Table(
     metadata,
     Column("id", PK_INT, primary_key=True, autoincrement=True),
     Column("tenant_id", PK_INT, nullable=False),
+    Column("call_id", String(96), nullable=True),
     Column("model", String(160), nullable=False),
     Column("purpose", String(40), nullable=False, server_default="chat"),
     Column("prompt_tokens", Integer, nullable=False, server_default="0"),
@@ -464,6 +482,14 @@ llm_usage = Table(
     Column("created_at", TZDateTime(), nullable=False),
 )
 Index("ix_llm_usage_tenant_created", llm_usage.c.tenant_id, llm_usage.c.created_at)
+Index(
+    "uq_llm_usage_tenant_call_id",
+    llm_usage.c.tenant_id,
+    llm_usage.c.call_id,
+    unique=True,
+    sqlite_where=text("call_id IS NOT NULL"),
+    postgresql_where=text("call_id IS NOT NULL"),
+)
 
 # --- Enterprise integrations: API tokens & outbound webhooks (Phase 5) -------
 
@@ -506,10 +532,12 @@ webhook_delivery = Table(
     Column("tenant_id", PK_INT, ForeignKey("workspace.id"), nullable=False),
     Column("endpoint_id", PK_INT, ForeignKey("webhook_endpoint.id", ondelete="CASCADE"), nullable=False),
     Column("event", String(40), nullable=False),
+    Column("event_id", String(64), nullable=False, server_default=""),
     Column("payload", Text, nullable=False),
     Column("status", String(16), nullable=False, server_default="pending"),
     Column("attempts", Integer, nullable=False, server_default="0"),
     Column("max_attempts", Integer, nullable=False, server_default="5"),
+    Column("last_attempt_id", String(64), nullable=False, server_default=""),
     Column("next_attempt_at", TZDateTime(), nullable=False),
     Column("last_status", Integer, nullable=True),
     Column("last_error", String(255), nullable=False, server_default=""),
@@ -518,3 +546,22 @@ webhook_delivery = Table(
 )
 Index("ix_webhook_delivery_due", webhook_delivery.c.status, webhook_delivery.c.next_attempt_at)
 Index("ix_webhook_delivery_tenant", webhook_delivery.c.tenant_id, webhook_delivery.c.id)
+Index("ix_webhook_delivery_event_id", webhook_delivery.c.tenant_id, webhook_delivery.c.event_id)
+
+webhook_attempt = Table(
+    "webhook_attempt",
+    metadata,
+    Column("id", PK_INT, primary_key=True, autoincrement=True),
+    Column("tenant_id", PK_INT, ForeignKey("workspace.id"), nullable=False),
+    Column("delivery_id", PK_INT, ForeignKey("webhook_delivery.id", ondelete="CASCADE"), nullable=False),
+    Column("attempt_id", String(64), nullable=False, unique=True),
+    Column("status_code", Integer, nullable=True),
+    Column("error", String(255), nullable=False, server_default=""),
+    Column("attempted_at", TZDateTime(), nullable=False),
+)
+Index(
+    "ix_webhook_attempt_delivery",
+    webhook_attempt.c.tenant_id,
+    webhook_attempt.c.delivery_id,
+    webhook_attempt.c.id,
+)

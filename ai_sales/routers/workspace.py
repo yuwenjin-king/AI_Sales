@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from sqlalchemy import and_, case, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import FormData
 
 from ai_sales.core.context import (
@@ -25,7 +26,7 @@ from ai_sales.core.context import (
     require_sales_member,
     valid_address,
 )
-from ai_sales.core.errors import BadRequestError, ConflictError, NotFoundError
+from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from ai_sales.core.responses import pagination_meta, present, redirect_or_json, serialize
 from ai_sales.core.session import flash
 from ai_sales.core.time import local_now, today_iso, utc_now
@@ -46,7 +47,7 @@ from ai_sales.schemas import ExecutionsResponse
 from ai_sales.services.ai.gateway import models
 from ai_sales.services.ai.policy import INTENTS
 from ai_sales.services.audit import record_audit_ctx
-from ai_sales.services.common import invalidate_customer_contacts
+from ai_sales.services.common import approval_content_digest, digest_text, invalidate_customer_contacts
 from ai_sales.services.compliance import record_unsubscribe
 from ai_sales.services.crm import (
     erase_customer_pii,
@@ -56,7 +57,7 @@ from ai_sales.services.crm import (
     transfer_customer,
 )
 from ai_sales.services.delivery import enqueue
-from ai_sales.services.integrations import dispatch_event
+from ai_sales.services.integrations import enqueue_event
 
 router = APIRouter(tags=["Workspace"])
 
@@ -462,6 +463,17 @@ def approve_task(
     ctx: RequestContext = Depends(require_sales_active_agent),
     form: FormData = Depends(require_csrf),
 ):
+    # Human approval is only valid from an authenticated workbench session of
+    # an active salesperson/admin. API tokens, demo/guest sessions, agents and
+    # background jobs cannot approve outbound content on a person's behalf.
+    if (
+        getattr(ctx.request.state, "api_token_auth", False)
+        or ctx.role not in ("admin", "sales")
+        or not ctx.user
+        or "uid" not in ctx.request.session
+        or ctx.user.get("id") is None
+    ):
+        raise ForbiddenError("仅已登录的销售本人可在工作台审批发送")
     subject = form_str(form, "subject")
     body = form_str(form, "body")
     if not subject or not body or form_str(form, "confirm", default="") != "yes":
@@ -471,7 +483,7 @@ def approve_task(
     with ctx.write_tx() as conn:
         row = (
             conn.execute(
-                select(task, customer.c.email)
+                select(task, customer.c.email, customer.c.id.label("cid"), customer.c.owner)
                 .select_from(
                     task.join(
                         customer,
@@ -501,68 +513,115 @@ def approve_task(
         ):
             raise BadRequestError("请核对发件账号、收件地址与主题")
         new_version = int(row["version"]) + int((subject, body) != (row["subject"], row["body"]))
-        conn.execute(
-            insert(message).values(
-                tenant_id=ctx.tenant,
-                task_id=tid,
-                approver=ctx.owner,
-                recipient=row["email"],
-                subject=subject,
-                body=body,
-                version=new_version,
-                approved_at=utc_now(),
-            )
+        channel = "email"
+        sender = ctx.sender if ctx.flow["live"] else ""
+        sender_config_revision = int(ctx.agent["revision"])
+        content_digest = approval_content_digest(
+            recipient=str(row["email"]), channel=channel, subject=subject, body=body
         )
+        now = utc_now()
+        new_state = "approved" if ctx.flow["live"] else "simulated"
+        updated = conn.execute(
+            update(task)
+            .where(
+                task.c.id == tid,
+                task.c.tenant_id == ctx.tenant,
+                task.c.state == "pending",
+                task.c.version == expected_version,
+            )
+            .values(state=new_state, version=new_version)
+        )
+        if not updated.rowcount:
+            raise ConflictError("任务已变更，请返回工作台刷新")
+        try:
+            message_id = int(
+                conn.execute(
+                    insert(message)
+                    .values(
+                        tenant_id=ctx.tenant,
+                        task_id=tid,
+                        customer_id=int(row["cid"]),
+                        approver=ctx.owner,
+                        approver_id=int(ctx.user["id"]),
+                        recipient=str(row["email"]),
+                        channel=channel,
+                        sender=sender,
+                        sender_config_revision=sender_config_revision,
+                        subject=subject,
+                        body=body,
+                        subject_digest=digest_text(subject),
+                        body_digest=digest_text(body),
+                        content_digest=content_digest,
+                        version=new_version,
+                        approved_at=now,
+                    )
+                    .returning(message.c.id)
+                ).scalar_one()
+            )
+        except IntegrityError as exc:
+            # Concurrent double-click: only one approval version may exist.
+            raise ConflictError("该审批版本已提交，请刷新发件箱") from exc
+
         if ctx.flow["live"]:
-            user = ctx.user
-            assert user is not None  # the approve route requires an authenticated session
-            conn.execute(update(task).where(task.c.id == tid).values(state="approved", version=new_version))
             enqueue(
                 conn,
                 tid,
                 ctx.sender,
-                int(ctx.agent["revision"]),
-                int(user["epoch"]),
+                sender_config_revision,
+                int(ctx.user["epoch"]),
                 int(ctx.flow["gap"]),
+                approval_id=message_id,
+                approval_version=new_version,
+                recipient=str(row["email"]),
+                channel=channel,
+                content_digest=content_digest,
+                sender_config_version=sender_config_revision,
             )
-            record_audit_ctx(
-                ctx,
+            detail = (
+                f"mode=live approval_id={message_id} version={new_version} "
+                f"recipient_digest={digest_text(str(row['email']))[:16]}"
+            )
+            record_audit_ctx(ctx, conn, "task_approve", resource=f"task:{tid}", detail=detail)
+            enqueue_event(
                 conn,
-                "task_approve",
-                resource=f"task:{tid}",
-                detail=f"mode=live recipient={row['email']}",
-            )
-            flash(ctx.request, "已批准，请在发件箱核对提交结果。")
-            dispatch_event(
-                ctx.app.state.engine,
-                ctx.app.state.master_keys,
                 ctx.tenant,
                 "task.approved",
-                {"task_id": tid, "mode": "live", "recipient": row["email"]},
+                {
+                    "task_id": tid,
+                    "approval_id": message_id,
+                    "approval_version": new_version,
+                    "mode": "live",
+                    "content_digest": content_digest,
+                    "recipient_digest": digest_text(str(row["email"])),
+                },
             )
+            flash(ctx.request, "已批准，请在发件箱核对提交结果。")
             return redirect_or_json(ctx, "/outbox")
 
-        conn.execute(update(task).where(task.c.id == tid).values(state="simulated", version=new_version))
-        record_audit_ctx(
-            ctx,
-            conn,
-            "task_approve",
-            resource=f"task:{tid}",
-            detail=f"mode=simulated recipient={row['email']}",
-        )
         next_due = (local_now(ctx.timezone).date() + timedelta(days=int(ctx.flow["gap"]))).isoformat()
         conn.execute(
             update(customer)
-            .where(customer.c.tenant_id == ctx.tenant, customer.c.id == row["customer_id"])
+            .where(customer.c.tenant_id == ctx.tenant, customer.c.id == int(row["cid"]))
             .values(due=next_due)
         )
-    dispatch_event(
-        ctx.app.state.engine,
-        ctx.app.state.master_keys,
-        ctx.tenant,
-        "task.approved",
-        {"task_id": tid, "mode": "simulated", "recipient": row["email"]},
-    )
+        detail = (
+            f"mode=simulated approval_id={message_id} version={new_version} "
+            f"recipient_digest={digest_text(str(row['email']))[:16]}"
+        )
+        record_audit_ctx(ctx, conn, "task_approve", resource=f"task:{tid}", detail=detail)
+        enqueue_event(
+            conn,
+            ctx.tenant,
+            "task.approved",
+            {
+                "task_id": tid,
+                "approval_id": message_id,
+                "approval_version": new_version,
+                "mode": "simulated",
+                "content_digest": content_digest,
+                "recipient_digest": digest_text(str(row["email"])),
+            },
+        )
     flash(ctx.request, f"已模拟发送并写入档案，{ctx.flow['gap']} 天后再次提醒。未实际外发。")
     return redirect_or_json(ctx, "/")
 

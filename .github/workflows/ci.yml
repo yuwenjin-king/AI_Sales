@@ -50,11 +50,28 @@ jobs:
         run: python -m ai_sales.cli eval
       - name: Run Tests (SQLite)
         run: pytest -v
-      - name: Run Tests (PostgreSQL 16 + RLS + Redis)
+      - name: Bootstrap Separate PostgreSQL Roles (init / migrate / runtime)
+        run: |
+          PGPASSWORD=ci-test-password psql -h 127.0.0.1 -U sales -d sales -v ON_ERROR_STOP=1 -c "
+            REVOKE ALL ON DATABASE sales FROM PUBLIC;
+            CREATE ROLE sales_migrate LOGIN PASSWORD 'ci-migrate-pass'
+              NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            CREATE ROLE sales_app LOGIN PASSWORD 'ci-app-pass'
+              NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            GRANT CONNECT, CREATE ON DATABASE sales TO sales_migrate;
+            GRANT CONNECT ON DATABASE sales TO sales_app;
+          "
+      - name: Run Tests (PostgreSQL 16 + FORCE RLS + Redis + Role Separation)
         env:
-          SALES_TEST_POSTGRES: postgresql://sales:ci-test-password@127.0.0.1:5432/sales
+          SALES_TEST_POSTGRES: postgresql://sales_app:ci-app-pass@127.0.0.1:5432/sales
+          SALES_TEST_POSTGRES_MIGRATE: postgresql://sales_migrate:ci-migrate-pass@127.0.0.1:5432/sales
           SALES_REDIS_URL: redis://127.0.0.1:6379/0
         run: pytest -v
+      - name: Fail CI on Runtime Role Mismatch
+        env:
+          SALES_TEST_POSTGRES: postgresql://sales_app:ci-app-pass@127.0.0.1:5432/sales
+          SALES_TEST_POSTGRES_MIGRATE: postgresql://sales_migrate:ci-migrate-pass@127.0.0.1:5432/sales
+        run: pytest -v tests/test_runtime_roles.py -k "role_mismatch"
 
   frontend-build:
     name: Frontend (React / Vite)

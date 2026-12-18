@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import os
 
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
 
 # When set, metric values are written to mmap'd files in this directory and the
 # /api/v1/metrics endpoint aggregates across ALL Uvicorn workers instead of just
@@ -62,6 +69,20 @@ AUTH_EVENTS = Counter(
     registry=REGISTRY,
 )
 
+# Budget/accounting alert gauges. ``pending`` reservations are in-flight or
+# crashed calls that still hold budget; ``unknown`` reservations have an
+# ambiguous provider outcome and need manual reconciliation.
+LLM_PENDING_RESERVATIONS = Gauge(
+    "ai_sales_llm_pending_reservations",
+    "Pending LLM budget reservations (in-flight or stale).",
+    registry=REGISTRY,
+)
+LLM_UNKNOWN_RESERVATIONS = Gauge(
+    "ai_sales_llm_unknown_reservations",
+    "LLM calls with unknown settlement outcome requiring review.",
+    registry=REGISTRY,
+)
+
 
 def observe_http(method: str, route: str, status_code: int, duration_seconds: float) -> None:
     HTTP_REQUESTS.labels(method=method, route=route, status=str(status_code)).inc()
@@ -91,6 +112,12 @@ def observe_delivery(status: str) -> None:
 
 def observe_auth(event: str) -> None:
     AUTH_EVENTS.labels(event=event).inc()
+
+
+def observe_llm_reservations(*, pending: int, unknown: int) -> None:
+    """Update alert gauges for pending/unknown budget reservations."""
+    LLM_PENDING_RESERVATIONS.set(max(0, int(pending)))
+    LLM_UNKNOWN_RESERVATIONS.set(max(0, int(unknown)))
 
 
 def render_metrics() -> tuple[bytes, str]:

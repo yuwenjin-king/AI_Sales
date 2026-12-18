@@ -86,6 +86,7 @@ def register(client: TestClient, email: str = "admin@example.org"):
 
 
 def test_import_scan_approve(client):
+    register(client)
     prepare(client)
     upload(client)
     assert "重复 1，错误 1" in client.get("/customers").text
@@ -99,15 +100,18 @@ def test_import_scan_approve(client):
 
 def test_switch(client):
     prepare(client)
+    # Demo/guest sessions are not logged-in sellers and cannot approve outbound content.
+    assert approve(client).status_code == 403
     post(client, "/switch")
     assert "测试客户" not in client.get("/customers").text
-    assert approve(client).status_code == 404
+    assert approve(client).status_code == 403
     upload(client)
     assert "测试客户" in client.get("/customers").text
 
 
 @pytest.mark.parametrize("blocked", [True, False])
 def test_stale_after_update(client, blocked):
+    register(client)
     prepare(client)
     post(
         client, "/customers/1/update", due="2020-01-01", note="新信息", **({"block": "on"} if blocked else {})
@@ -129,6 +133,7 @@ def test_excel(client):
 
 
 def test_confirmation(client):
+    register(client)
     prepare(client)
     assert post(client, "/tasks/1/approve", version=1, subject="测试", body="正文").status_code == 400
     assert client.post("/scan").status_code == 403

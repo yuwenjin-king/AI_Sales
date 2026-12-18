@@ -73,7 +73,7 @@ def test_legacy_sqlite_upgrades_in_place(tmp_path):
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         rows = conn.execute(text("SELECT company, owner FROM customer")).fetchall()
         tz = conn.execute(text("SELECT timezone, monthly_token_limit FROM workspace WHERE id=1")).first()
-    assert version == "0005_webhook_delivery_queue"
+    assert version == "0007_iteration1_hardening"
     assert rows == [("远山科技", "founder@example.org")]
     assert tuple(tz) == ("Asia/Shanghai", 0)
     assert inspector.has_table("api_token")
@@ -96,7 +96,7 @@ def test_legacy_upgrade_handles_empty_version_table(tmp_path):
     run_migrations(engine)  # must not raise "table already exists"
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0005_webhook_delivery_queue"
+    assert version == "0007_iteration1_hardening"
     engine.dispose()
 
 
@@ -113,4 +113,80 @@ def test_versioned_database_skips_legacy_path(tmp_path):
     with engine.connect() as conn:
         after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
     assert after == before
+    engine.dispose()
+
+
+def test_readyz_fails_when_schema_version_is_stale(tmp_path):
+    """readyz must return 503 while the db is stamped below the deployed head."""
+    db = tmp_path / "readyz.db"
+    app = create_app(db, testing=True)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/api/v1/readyz").status_code == 200
+        with app.state.engine.begin() as conn:
+            conn.execute(
+                text("UPDATE alembic_version SET version_num = '0004_enterprise_integrations'")
+            )
+        resp = client.get("/api/v1/readyz")
+        assert resp.status_code == 503
+        assert resp.json()["database"] == "stale_schema"
+    app.state.engine.dispose()
+
+
+def test_upgrade_from_0005_to_head_and_repeated_noop(tmp_path):
+    """A pre-hardening 0005 database upgrades through 0006/0007 and re-runs safely."""
+    from ai_sales.config import ROOT_DIR
+    from alembic import command
+    from alembic.config import Config as AlembicConfig
+
+    db = tmp_path / "upgrade_0005.db"
+    engine = create_db_engine(load_settings(), db)
+    cfg = AlembicConfig(str(ROOT_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT_DIR / "migrations"))
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0005_webhook_delivery_queue")
+        tenant_id = conn.execute(text("SELECT id FROM workspace ORDER BY id LIMIT 1")).scalar()
+        assert tenant_id is not None
+        endpoint_id = conn.execute(
+            text(
+                "INSERT INTO webhook_endpoint "
+                "(tenant_id, url, events, secret_hash, signing_secret, created_at) "
+                "VALUES (:tid, 'https://example.invalid/hook', 'task.approved', 'hash', 'secret', "
+                "'2026-01-01T00:00:00+00:00') RETURNING id"
+            ),
+            {"tid": tenant_id},
+        ).scalar()
+        conn.execute(
+            text(
+                "INSERT INTO webhook_delivery "
+                "(tenant_id, endpoint_id, event, payload, status, attempts, next_attempt_at, "
+                " created_at, updated_at) "
+                "VALUES (:tid, :eid, 'task.approved', '{}', 'pending', 0, "
+                "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
+                "'2026-01-01T00:00:00+00:00')"
+            ),
+            {"tid": tenant_id, "eid": endpoint_id},
+        )
+
+    run_migrations(engine)
+    with engine.connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        event_id = conn.execute(text("SELECT event_id FROM webhook_delivery WHERE id = 1")).scalar()
+        has_attempts = bool(
+            conn.execute(
+                text(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'webhook_attempt'"
+                )
+            ).first()
+        )
+    assert version == "0007_iteration1_hardening"
+    assert event_id == "legacy-1"
+    assert has_attempts
+
+    # Repeated upgrade is a no-op and preserves the data.
+    run_migrations(engine)
+    run_migrations(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == version
+        assert conn.execute(text("SELECT count(*) FROM webhook_delivery")).scalar() == 1
     engine.dispose()

@@ -401,7 +401,8 @@ function Studio() {
         !Object.hasOwn(pages, key) ||
         !/^([a-z]+|profile\/\d+)(\?.*)?$/.test(route) ||
         (key === "profile" && !route.startsWith("profile/")) ||
-        (!["dashboard", "deals", "desk"].includes(key) && route.includes("?"))
+        (!["dashboard", "deals", "desk", "customers", "outbox", "executions", "billing"].includes(key) &&
+          route.includes("?"))
       ) {
         route = key = "desk";
       }

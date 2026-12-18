@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select, update
@@ -10,7 +12,7 @@ from sqlalchemy.engine import Connection
 from ai_sales.core.context import RequestContext, get_subscription
 from ai_sales.core.errors import ForbiddenError, NotFoundError
 from ai_sales.core.time import utc_now
-from ai_sales.db.tables import citation, customer, delivery, member, task, workspace
+from ai_sales.db.tables import citation, customer, delivery, member, message, task, workspace
 
 STAGES = ("需求确认", "方案演示", "商务报价", "签约洽谈", "赢单", "输单")
 ACTIONS = (
@@ -39,8 +41,22 @@ def seats_full(conn: Connection, tenant_id: int) -> bool:
     return int(active_count) >= int(get_subscription(conn, tenant_id)["seats"])
 
 
+def digest_text(value: str) -> str:
+    """Stable SHA-256 hex digest for an approval-bound text field."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def approval_content_digest(*, recipient: str, channel: str, subject: str, body: str) -> str:
+    """Digest of the exact outbound content approved by a salesperson."""
+    canonical = json.dumps(
+        [recipient, channel, subject, body], ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def invalidate_workspace(conn: Connection, tenant_id: int) -> None:
-    """Bump workspace revision and every pending task version to invalidate stale drafts/approvals."""
+    """Bump workspace revision and invalidate stale drafts/approvals and queued sends."""
+    now = utc_now()
     conn.execute(
         update(workspace).where(workspace.c.id == tenant_id).values(revision=workspace.c.revision + 1)
     )
@@ -49,10 +65,27 @@ def invalidate_workspace(conn: Connection, tenant_id: int) -> None:
         .where(task.c.tenant_id == tenant_id, task.c.state == "pending")
         .values(version=task.c.version + 1)
     )
+    conn.execute(
+        update(message)
+        .where(
+            message.c.tenant_id == tenant_id,
+            message.c.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now, invalidation_reason="workspace_changed")
+    )
+    task_ids = select(task.c.id).where(task.c.tenant_id == tenant_id)
+    conn.execute(
+        update(delivery)
+        .where(delivery.c.status == "queued", delivery.c.task_id.in_(task_ids))
+        .values(status="cancelled", updated=now, resolution="工作区配置已变更")
+    )
 
 
-def invalidate_customer_contacts(conn: Connection, tenant_id: int, cid: int) -> None:
-    """Cancel pending drafts and queued deliveries for a customer."""
+def invalidate_customer_contacts(
+    conn: Connection, tenant_id: int, cid: int, *, reason: str = "customer_changed"
+) -> None:
+    """Cancel pending drafts/queued deliveries and invalidate old approvals for a customer."""
+    now = utc_now()
     conn.execute(
         update(task)
         .where(task.c.tenant_id == tenant_id, task.c.customer_id == cid, task.c.state == "pending")
@@ -60,9 +93,18 @@ def invalidate_customer_contacts(conn: Connection, tenant_id: int, cid: int) -> 
     )
     task_ids = select(task.c.id).where(task.c.tenant_id == tenant_id, task.c.customer_id == cid)
     conn.execute(
+        update(message)
+        .where(
+            message.c.tenant_id == tenant_id,
+            message.c.task_id.in_(task_ids),
+            message.c.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now, invalidation_reason=reason[:120])
+    )
+    conn.execute(
         update(delivery)
         .where(delivery.c.status == "queued", delivery.c.task_id.in_(task_ids))
-        .values(status="cancelled", updated=utc_now())
+        .values(status="cancelled", updated=now)
     )
 
 

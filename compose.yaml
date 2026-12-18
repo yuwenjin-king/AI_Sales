@@ -3,7 +3,7 @@ name: ai-sales
 # Settings shared by the web and worker processes.
 x-sales-env: &sales-env
   SALES_ENV: production
-  SALES_DB_URL: postgresql://sales:${SALES_DB_PASSWORD}@db:5432/sales
+  SALES_DB_URL: postgresql://sales_app:${SALES_DB_PASSWORD}@db:5432/sales
   SALES_REDIS_URL: redis://cache:6379/0
   SALES_SECRET: ${SALES_SECRET:?set SALES_SECRET}
   SALES_ENC_KEY: ${SALES_ENC_KEY:?set SALES_ENC_KEY}
@@ -42,13 +42,16 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: sales
+      POSTGRES_USER: sales_init
       POSTGRES_DB: sales
-      POSTGRES_PASSWORD: ${SALES_DB_PASSWORD:?set SALES_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${SALES_INIT_DB_PASSWORD:?set SALES_INIT_DB_PASSWORD}
+      SALES_MIGRATE_DB_PASSWORD: ${SALES_MIGRATE_DB_PASSWORD:?set SALES_MIGRATE_DB_PASSWORD}
+      SALES_DB_PASSWORD: ${SALES_DB_PASSWORD:?set SALES_DB_PASSWORD}
     volumes:
       - sales_db:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/10-sales-roles.sh:ro
     healthcheck:
-      test: ["CMD","pg_isready","-U","sales"]
+      test: ["CMD","pg_isready","-U","sales_init","-d","sales"]
       interval: 3s
       timeout: 4s
       retries: 20
@@ -66,7 +69,10 @@ services:
     restart: "no"
     command: ["python", "-m", "ai_sales.cli", "migrate"]
     depends_on: *sales-depends
-    environment: *sales-env
+    environment:
+      <<: *sales-env
+      # Only the migration job receives DDL credentials.
+      SALES_MIGRATE_DB_URL: postgresql://sales_migrate:${SALES_MIGRATE_DB_PASSWORD}@db:5432/sales
   web:
     image: ai-sales:local
     restart: unless-stopped

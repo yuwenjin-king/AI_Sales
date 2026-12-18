@@ -9,6 +9,7 @@ import socket
 from ai_sales.app import create_app
 from ai_sales.cli import build_cli
 from ai_sales.core.security import verify_webhook_signature
+from ai_sales.db import set_rls_tenant
 from ai_sales.services.common import FIELDS
 from ai_sales.services.integrations import deliver_pending_webhooks, dispatch_event
 from click.testing import CliRunner
@@ -134,6 +135,7 @@ def test_formula_safe_csv_export_and_pipl_erasure(client):
     assert "victim@example.com" not in json.dumps(cust_data)
     assert client.get("/api/v1/memory/1").json()["items"] == []
     with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         msg_body = conn.execute(text("SELECT body FROM message WHERE id=1")).scalar()
         unsub = conn.execute(text("SELECT source FROM unsubscribe WHERE email='victim@example.com'")).scalar()
     assert msg_body == "[已按合规要求擦除]"
@@ -259,6 +261,7 @@ def test_webhooks_ssrf_guard_and_signed_delivery(client, monkeypatch):
         == []
     )
     with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         delivered_count = conn.execute(
             text("SELECT COUNT(*) FROM webhook_delivery WHERE status = 'delivered'")
         ).scalar()
@@ -267,6 +270,7 @@ def test_webhooks_ssrf_guard_and_signed_delivery(client, monkeypatch):
     assert delivered[-1][1]["data"]["task_id"] == 44
     assert deliver_pending_webhooks(client.app.state.engine, keys) is False
     with client.app.state.engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         statuses = [
             tuple(r) for r in conn.execute(text("SELECT status, attempts FROM webhook_delivery")).fetchall()
         ]
@@ -325,6 +329,7 @@ def test_webhook_queue_retries_then_deadlines(client, monkeypatch):
     # First pass records a failure and schedules a retry - no immediate re-send.
     assert deliver_pending_webhooks(engine, keys) is True
     with engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         status, attempts, due = conn.execute(
             text("SELECT status, attempts, next_attempt_at FROM webhook_delivery WHERE id = 1")
         ).first()
@@ -336,9 +341,11 @@ def test_webhook_queue_retries_then_deadlines(client, monkeypatch):
 
     # Once due, the retry succeeds and the row becomes delivered.
     with engine.begin() as conn:
+        set_rls_tenant(conn, 3)
         conn.execute(text("UPDATE webhook_delivery SET next_attempt_at = '2000-01-01T00:00:00+00:00'"))
     assert deliver_pending_webhooks(engine, keys) is True
     with engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         status, attempts = conn.execute(
             text("SELECT status, attempts FROM webhook_delivery WHERE id = 1")
         ).first()
@@ -358,15 +365,18 @@ def test_webhook_pinned_post_rejects_internal_resolution(client, monkeypatch):
     monkeypatch.setattr("ai_sales.services.integrations.socket.getaddrinfo", fake_getaddrinfo)
     dispatch_event(engine, keys, 3, "task.approved", {"task_id": 1})
     with engine.begin() as conn:
+        set_rls_tenant(conn, 3)
         conn.execute(text("UPDATE webhook_delivery SET max_attempts = 1"))
     assert deliver_pending_webhooks(engine, keys) is True
     with engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         status, error = conn.execute(
             text("SELECT status, last_error FROM webhook_delivery WHERE id = 1")
         ).first()
     assert status == "dead"
     assert "受限" in error
     with engine.connect() as conn:
+        set_rls_tenant(conn, 3)
         last_error = conn.execute(text("SELECT last_error FROM webhook_endpoint WHERE id = 1")).scalar()
     assert "受限" in last_error
 

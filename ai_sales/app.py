@@ -32,7 +32,15 @@ from ai_sales.core.observability import (
 from ai_sales.core.responses import render_template
 from ai_sales.core.security import Throttle
 from ai_sales.core.time import local_now
-from ai_sales.db import create_db_engine, run_migrations, set_rls_tenant, upsert
+from ai_sales.db import (
+    create_db_engine,
+    create_migration_engine,
+    run_migrations,
+    runtime_role_from_url,
+    set_rls_tenant,
+    upsert,
+    validate_runtime_role,
+)
 from ai_sales.db.tables import customer
 from ai_sales.routers import auth, compliance, copilot, governance, health, models, sales, workflow, workspace
 from ai_sales.services.ai.gateway import CircuitBreaker
@@ -86,9 +94,30 @@ def create_app(database: str | Path | None = None, *, testing: bool = False) -> 
     db_url = settings.resolved_db_url(database)
     engine = create_db_engine(settings, database)
 
-    auto_migrate = os.getenv("SALES_AUTO_MIGRATE", "1").strip().lower() not in ("0", "false", "no")
+    # Production deployments run migrations in a dedicated job/container using
+    # SALES_MIGRATE_DB_URL. Development and tests auto-migrate for convenience.
+    auto_default = "0" if settings.is_production else "1"
+    auto_migrate = os.getenv("SALES_AUTO_MIGRATE", auto_default).strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
     if auto_migrate:
-        run_migrations(engine)
+        migration_engine = create_migration_engine(settings, database)
+        try:
+            run_migrations(
+                migration_engine,
+                runtime_role=runtime_role_from_url(db_url),
+            )
+        finally:
+            migration_engine.dispose()
+
+    # Fail fast if the runtime role still has DDL/ownership/RLS-bypass rights.
+    try:
+        validate_runtime_role(engine)
+    except Exception:
+        engine.dispose()
+        raise
 
     if database is None and settings.demo_enabled:
         _seed_demo_customers(engine)

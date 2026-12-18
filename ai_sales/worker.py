@@ -12,7 +12,7 @@ import signal
 import threading
 
 from ai_sales.config import load_settings, setup_logging
-from ai_sales.db import create_db_engine, run_migrations
+from ai_sales.db import create_db_engine, validate_runtime_role
 from ai_sales.services.delivery import run_worker
 
 log = logging.getLogger("sales.worker")
@@ -23,7 +23,11 @@ def main() -> None:
     setup_logging(settings.log_level)
     settings.validate_runtime()
     engine = create_db_engine(settings)
-    run_migrations(engine)
+    try:
+        validate_runtime_role(engine)
+    except Exception:
+        engine.dispose()
+        raise
     stop = threading.Event()
 
     def shutdown(signum: int, _frame: object) -> None:

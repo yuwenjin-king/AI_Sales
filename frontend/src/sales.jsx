@@ -9,6 +9,7 @@ import {
   Stats,
   labels,
   Empty,
+  Pager,
 } from "./common";
 export function Dashboard() {
   const { page: p } = useApp();
@@ -174,6 +175,7 @@ export function Customers() {
             ))}
         </details>
       ))}
+      <Pager meta={p.pagination} base="customers" />
     </>
   );
 }
@@ -423,6 +425,7 @@ export function Outbox() {
           )}
         </details>
       ))}
+      <Pager meta={p.pagination} base="outbox" />
     </>
   );
 }
