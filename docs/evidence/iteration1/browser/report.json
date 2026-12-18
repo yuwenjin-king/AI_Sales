@@ -2,12 +2,12 @@
   "suite": "A6 browser release regression",
   "status": "passed",
   "error": null,
-  "started_at": "2026-12-18T23:30:53+08:00",
-  "finished_at": "2026-12-18T23:31:02+08:00",
+  "started_at": "2026-12-18T23:34:43+08:00",
+  "finished_at": "2026-12-18T23:34:52+08:00",
   "version": {
     "app": "1.0.0",
-    "git_commit": "be3ae28502d63cfab252a6deeadcbf6517ed4413",
-    "git_dirty": true,
+    "git_commit": "4bc8990b427db037dd3ad4badcee15389512fc38",
+    "git_dirty": false,
     "python": "3.10.3",
     "platform": "macOS-14.8.3-arm64-arm-64bit",
     "chrome": "Chrome/159.0.8154.110"
@@ -22,19 +22,19 @@
     {
       "id": "A6-01",
       "name": "注册企业并配置模型",
-      "started_at": "2026-12-18T23:30:55+08:00",
+      "started_at": "2026-12-18T23:34:45+08:00",
       "status": "passed",
       "details": {
         "tenant_id": 3,
         "model": "qwen3.8-omni-flash",
         "screenshot": "docs/evidence/iteration1/browser/screenshots/01-registered.png"
       },
-      "duration_seconds": 0.423
+      "duration_seconds": 0.466
     },
     {
       "id": "A6-02",
       "name": "CSV 导入、重复文件与无效行",
-      "started_at": "2026-12-18T23:30:56+08:00",
+      "started_at": "2026-12-18T23:34:46+08:00",
       "status": "passed",
       "details": {
         "first_import": "新增 2，重复 1，错误 1",
@@ -51,12 +51,12 @@
         ],
         "screenshot": "docs/evidence/iteration1/browser/screenshots/02-imported.png"
       },
-      "duration_seconds": 0.395
+      "duration_seconds": 0.398
     },
     {
       "id": "A6-03",
       "name": "查找客户与待办队列、扫描生成草稿",
-      "started_at": "2026-12-18T23:30:56+08:00",
+      "started_at": "2026-12-18T23:34:46+08:00",
       "status": "passed",
       "details": {
         "customer_search": "海风 filters to 海风贸易, clear restores both",
@@ -64,12 +64,12 @@
         "queue_search": "1 matching task then 2 restored",
         "screenshot": "docs/evidence/iteration1/browser/screenshots/03-desk-queue.png"
       },
-      "duration_seconds": 0.327
+      "duration_seconds": 0.322
     },
     {
       "id": "A6-04",
       "name": "模型超时保留原稿，随后生成成功",
-      "started_at": "2026-12-18T23:30:56+08:00",
+      "started_at": "2026-12-18T23:34:47+08:00",
       "status": "passed",
       "details": {
         "timeout": "first model call exceeded SALES_MODEL_TIMEOUT=1 and kept draft",
@@ -77,12 +77,12 @@
         "generated_subject": "AI 生成主题",
         "screenshot": "docs/evidence/iteration1/browser/screenshots/04-generated.png"
       },
-      "duration_seconds": 1.226
+      "duration_seconds": 1.2
     },
     {
       "id": "A6-05",
       "name": "修改草稿、审批并模拟投递",
-      "started_at": "2026-12-18T23:30:58+08:00",
+      "started_at": "2026-12-18T23:34:48+08:00",
       "status": "passed",
       "details": {
         "draft_edit": "人工修改主题",
@@ -103,12 +103,12 @@
         ],
         "screenshot": "docs/evidence/iteration1/browser/screenshots/05-outbox-simulated.png"
       },
-      "duration_seconds": 0.415
+      "duration_seconds": 0.406
     },
     {
       "id": "A6-06",
       "name": "退订与审计日志查看",
-      "started_at": "2026-12-18T23:30:58+08:00",
+      "started_at": "2026-12-18T23:34:48+08:00",
       "status": "passed",
       "details": {
         "unsubscribe": "退订页显示退订已完成，客户标记已禁联",
@@ -124,12 +124,12 @@
           "docs/evidence/iteration1/browser/screenshots/07-audit.png"
         ]
       },
-      "duration_seconds": 0.896
+      "duration_seconds": 0.944
     },
     {
       "id": "A6-07",
       "name": "Worker 重启后恢复已提交的真实投递",
-      "started_at": "2026-12-18T23:30:59+08:00",
+      "started_at": "2026-12-18T23:34:49+08:00",
       "status": "passed",
       "details": {
         "worker1_exit": 0,
@@ -139,14 +139,14 @@
           {
             "peer": [
               "127.0.0.1",
-              53279
+              55739
             ],
             "from": "test@example.org",
             "to": [
               "li@example.com"
             ],
             "subject": "=?utf-8?b?5rW36aOO6LS45piT55qE6K+V55So5Y+N6aaI?=",
-            "message_id": "<179760786071.22477.10477389104249029217@example.org>",
+            "message_id": "<179760809078.26393.10512526228205830604@example.org>",
             "bytes": 723
           }
         ],
@@ -158,12 +158,12 @@
         ],
         "screenshot": "docs/evidence/iteration1/browser/screenshots/08-outbox-live-accepted.png"
       },
-      "duration_seconds": 2.71
+      "duration_seconds": 2.611
     },
     {
       "id": "A6-08",
       "name": "跨租户越权访问与代批拒绝",
-      "started_at": "2026-12-18T23:31:02+08:00",
+      "started_at": "2026-12-18T23:34:52+08:00",
       "status": "passed",
       "details": {
         "other_tenant": 4,
@@ -178,15 +178,15 @@
         ],
         "screenshot": "docs/evidence/iteration1/browser/screenshots/09-idor-profile-blocked.png"
       },
-      "duration_seconds": 0.525
+      "duration_seconds": 0.385
     }
   ],
   "model_requests": 2,
   "log_excerpts": {
-    "uvicorn": "INFO:     Started server process [22477]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:53108 (Press CTRL+C to quit)\nINFO:     127.0.0.1:53124 - \"GET /api/v1/livez HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"GET /studio/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"GET /static/ui/assets/index-Bw1sP8gz.js HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53172 - \"GET /static/ui/assets/index-BOEeoWaz.css HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"GET /favicon.ico HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53171 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53171 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53172 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/model HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/scan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:5318\n... (truncated) ...\nT /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/audit?page=1&page_size=20 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/usage HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/audit?page=1&page_size=20&action=task_approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/usage HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/tasks/2/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"POST /api/v1/logout HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53189 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"GET /api/v1/profile/1 HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53265 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53265 - \"POST /api/v1/tasks/1/approve HTTP/1.1\" 404 Not Found\n",
+    "uvicorn": "INFO:     Started server process [26393]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:55642 (Press CTRL+C to quit)\nINFO:     127.0.0.1:55657 - \"GET /api/v1/livez HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55691 - \"GET /studio/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55692 - \"GET /static/ui/assets/index-BOEeoWaz.css HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55691 - \"GET /static/ui/assets/index-Bw1sP8gz.js HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55691 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55691 - \"GET /favicon.ico HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:55691 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55691 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/model HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/scan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:5570\n... (truncated) ...\nT /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/audit?page=1&page_size=20 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/usage HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/audit?page=1&page_size=20&action=task_approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/usage HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workflow HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/tasks/2/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/outbox HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/logout HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55705 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"GET /api/v1/profile/1 HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:55706 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:55706 - \"POST /api/v1/tasks/1/approve HTTP/1.1\" 404 Not Found\n",
     "workers": [
-      "2026-12-18 23:31:00,403 INFO [22606] [-] sales.worker: 后台任务进程已启动\n2026-12-18 23:31:00,454 INFO [22606] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-18 23:31:00,455 INFO [22606] [-] sales.worker: 后台任务进程已退出\n",
-      "2026-12-18 23:31:01,467 INFO [22619] [-] sales.worker: 后台任务进程已启动\n2026-12-18 23:31:02,089 INFO [22619] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-18 23:31:02,090 INFO [22619] [-] sales.worker: 后台任务进程已退出\n"
+      "2026-12-18 23:34:50,527 INFO [26547] [-] sales.worker: 后台任务进程已启动\n2026-12-18 23:34:50,538 INFO [26547] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-18 23:34:50,538 INFO [26547] [-] sales.worker: 后台任务进程已退出\n",
+      "2026-12-18 23:34:51,489 INFO [26561] [-] sales.worker: 后台任务进程已启动\n2026-12-18 23:34:52,073 INFO [26561] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-18 23:34:52,073 INFO [26561] [-] sales.worker: 后台任务进程已退出\n"
     ]
   }
 }
