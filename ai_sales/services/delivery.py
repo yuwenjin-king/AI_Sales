@@ -29,21 +29,22 @@ from ai_sales.core.metrics import observe_delivery
 from ai_sales.core.time import tz_for, utc_now
 from ai_sales.db import apply_for_update, bypass_rls, upsert
 from ai_sales.db.tables import customer, delivery, flow, member, message, run, subscription, task, workspace
+from ai_sales.services.ai.eligibility import evaluate_customer_eligibility
 from ai_sales.services.common import approval_content_digest, digest_text
 from ai_sales.services.compliance import build_unsubscribe_headers, is_unsubscribed
 from ai_sales.services.crm import scan
 from ai_sales.services.integrations import deliver_pending_webhooks
 from ai_sales.services.monitoring import record_worker_heartbeat
 from ai_sales.services.outbound import (
-    get_outbound_policy,
-    is_global_outbound_paused,
-    recipient_allowed,
+    evaluate_live_outbound_gate,
     release_daily_quota,
     reserve_daily_quota,
+    workspace_local_day,
 )
 
 log = logging.getLogger("sales.worker")
 POLL_SECONDS = 30
+_SQLITE_CLAIM_LOCK = threading.Lock()
 
 
 def enqueue(
@@ -290,6 +291,8 @@ def dispatch(
                         message.c.body_digest,
                         message.c.content_digest.label("message_digest"),
                         message.c.invalidated_at,
+                        message.c.approved_feedback_id,
+                        message.c.hold_override_reason,
                         task.c.customer_id,
                         task.c.tenant_id,
                         task.c.state.label("task_state"),
@@ -339,10 +342,6 @@ def dispatch(
                     subscription.c.paused == 1,
                 )
             ).first()
-            global_paused, global_pause_reason = is_global_outbound_paused(conn, settings=cfg)
-            policy = get_outbound_policy(
-                conn, tenant_id, default_limit=cfg.outbound_default_daily_limit
-            )
             valid_binding = (
                 row_dict["message_id"] is not None
                 and row_dict["invalidated_at"] is None
@@ -384,29 +383,66 @@ def dispatch(
             ):
                 finish(conn, row_dict, "cancelled", now_utc, resolution="发送前复核未通过")
                 return None, True
-            if global_paused:
-                finish(
-                    conn,
-                    row_dict,
-                    "cancelled",
-                    now_utc,
-                    resolution=f"全局紧急暂停拦截：{global_pause_reason}",
-                )
-                return None, True
-            if policy["emergency_paused"]:
-                reason = policy["pause_reason"] or "企业管理员已紧急暂停外发"
-                finish(conn, row_dict, "cancelled", now_utc, resolution=f"企业紧急暂停拦截：{reason}")
-                return None, True
-            if not recipient_allowed(str(row_dict["delivery_recipient"]), policy):
-                finish(
-                    conn,
-                    row_dict,
-                    "cancelled",
-                    now_utc,
-                    resolution="收件人不在真实发信白名单内，已拦截",
-                )
+
+            gate_ok, gate_reason, gate_meta = evaluate_live_outbound_gate(
+                conn,
+                tenant_id,
+                sender=str(row_dict["delivery_sender"]),
+                recipient=str(row_dict["delivery_recipient"]),
+                tz_name=row_dict["timezone"],
+                settings=cfg,
+                now_utc=now_utc,
+                check_quota=False,
+            )
+            if not gate_ok:
+                finish(conn, row_dict, "cancelled", now_utc, resolution=gate_reason)
                 return None, True
 
+            # Re-evaluate canonical contact eligibility excluding this delivery itself (R02 / F5).
+            local_today = workspace_local_day(row_dict["timezone"], now_utc)
+            elig = evaluate_customer_eligibility(
+                conn,
+                tenant_id,
+                int(row_dict["customer_id"]),
+                row_dict["timezone"],
+                today=local_today,
+                contact_row={"email": row_dict["email"], "blocked": row_dict["blocked"]},
+                exclude_task_id=int(claimed_id),
+            )
+            if elig["status"] == "excluded" or elig["code"] in ("delivery_unknown", "delivery_in_flight"):
+                finish(
+                    conn,
+                    row_dict,
+                    "cancelled",
+                    now_utc,
+                    resolution=f"发送前联系资格复核拦截：{elig['reason'] or elig['code']}",
+                )
+                return None, True
+            if elig["status"] == "hold":
+                override_reason = str(row_dict.get("hold_override_reason") or "").strip()
+                approved_fb_id = row_dict.get("approved_feedback_id")
+                if elig["code"] == "feedback_wait":
+                    # Only permitted if this exact feedback id was explicitly overridden at approval.
+                    if not override_reason or elig["reply_id"] != approved_fb_id:
+                        finish(
+                            conn,
+                            row_dict,
+                            "cancelled",
+                            now_utc,
+                            resolution="入队后客户处于暂缓复查期且未获针对性例外确认，已拦截发送",
+                        )
+                        return None, True
+                elif not override_reason:
+                    finish(
+                        conn,
+                        row_dict,
+                        "cancelled",
+                        now_utc,
+                        resolution="同日已有受理邮件且未获例外确认，暂缓重复发送",
+                    )
+                    return None, True
+
+            policy = gate_meta["policy"]
             reserved, quota_day, _used = reserve_daily_quota(
                 conn,
                 tenant_id,
@@ -438,14 +474,25 @@ def dispatch(
             if status == "failed" and row_dict.get("_quota_day"):
                 release_daily_quota(conn, int(row_dict["tenant_id"]), str(row_dict["_quota_day"]))
 
+    is_sqlite = (
+        engine_or_conn.dialect.name == "sqlite"
+    )
     if isinstance(engine_or_conn, Engine):
-        with engine_or_conn.begin() as conn:
-            row_dict, did_work = _claim(conn)
+        if is_sqlite:
+            with _SQLITE_CLAIM_LOCK, engine_or_conn.begin() as conn:
+                row_dict, did_work = _claim(conn)
+        else:
+            with engine_or_conn.begin() as conn:
+                row_dict, did_work = _claim(conn)
     else:
         if engine_or_conn.in_transaction():
             engine_or_conn.commit()
-        with engine_or_conn.begin():
-            row_dict, did_work = _claim(engine_or_conn)
+        if is_sqlite:
+            with _SQLITE_CLAIM_LOCK, engine_or_conn.begin():
+                row_dict, did_work = _claim(engine_or_conn)
+        else:
+            with engine_or_conn.begin():
+                row_dict, did_work = _claim(engine_or_conn)
 
     if row_dict is None:
         return did_work
@@ -466,11 +513,19 @@ def dispatch(
         status = "unknown"
 
     if isinstance(engine_or_conn, Engine):
-        with engine_or_conn.begin() as conn:
-            _finalize(conn, row_dict, status)
+        if is_sqlite:
+            with _SQLITE_CLAIM_LOCK, engine_or_conn.begin() as conn:
+                _finalize(conn, row_dict, status)
+        else:
+            with engine_or_conn.begin() as conn:
+                _finalize(conn, row_dict, status)
     else:
-        with engine_or_conn.begin():
-            _finalize(engine_or_conn, row_dict, status)
+        if is_sqlite:
+            with _SQLITE_CLAIM_LOCK, engine_or_conn.begin():
+                _finalize(engine_or_conn, row_dict, status)
+        else:
+            with engine_or_conn.begin():
+                _finalize(engine_or_conn, row_dict, status)
     return True
 
 def tick(

@@ -347,7 +347,7 @@ def erase_customer_pii(conn: Connection, tenant_id: int, cid: int) -> None:
     conn.execute(
         update(agent_feedback)
         .where(agent_feedback.c.tenant_id == tenant_id, agent_feedback.c.task_id.in_(task_ids))
-        .values(reason="", review_on=None)
+        .values(reason="", recorded_on=None, review_on=None)
     )
     conn.execute(
         update(task)

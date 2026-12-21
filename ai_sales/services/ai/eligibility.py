@@ -46,6 +46,7 @@ def decide_eligibility(
     is_suppressed = bool(blocked or unsubscribed)
     is_closed = deal_stage is not None and int(deal_stage) >= 4
     reply_review_on = str(reply["review_on"]) if reply and reply.get("review_on") else None
+    reply_id = int(reply["id"]) if reply and reply.get("id") is not None else None
 
     if is_suppressed:
         return {
@@ -53,6 +54,7 @@ def decide_eligibility(
             "code": "unsubscribed_or_blocked",
             "hold": "",
             "review_on": None,
+            "reply_id": reply_id,
             "unsubscribed": True,
             "deal_closed": is_closed,
             "delivery_status": active_delivery_status or ("accepted" if sent_today else None),
@@ -66,6 +68,7 @@ def decide_eligibility(
             "code": "deal_closed",
             "hold": "",
             "review_on": None,
+            "reply_id": reply_id,
             "unsubscribed": False,
             "deal_closed": True,
             "delivery_status": active_delivery_status or ("accepted" if sent_today else None),
@@ -79,6 +82,7 @@ def decide_eligibility(
             "code": "delivery_unknown",
             "hold": "上一封邮件状态待核对（投递结果未知），请先向邮件服务商核对，暂缓联系。",
             "review_on": None,
+            "reply_id": reply_id,
             "unsubscribed": False,
             "deal_closed": False,
             "delivery_status": "unknown",
@@ -92,6 +96,7 @@ def decide_eligibility(
             "code": "delivery_in_flight",
             "hold": "上一封邮件仍在发送或状态待核对，建议暂缓联系。",
             "review_on": None,
+            "reply_id": reply_id,
             "unsubscribed": False,
             "deal_closed": False,
             "delivery_status": active_delivery_status,
@@ -105,6 +110,7 @@ def decide_eligibility(
             "code": "sent_today",
             "hold": "今天已有邮件被渠道受理，建议暂缓重复联系。",
             "review_on": None,
+            "reply_id": reply_id,
             "unsubscribed": False,
             "deal_closed": False,
             "delivery_status": "accepted",
@@ -124,6 +130,7 @@ def decide_eligibility(
             "code": "feedback_wait",
             "hold": f"客户反馈「{label}」，建议 {reply_review_on} 再评估，暂不生成外联问句。",
             "review_on": reply_review_on,
+            "reply_id": reply_id,
             "unsubscribed": False,
             "deal_closed": False,
             "delivery_status": None,
@@ -136,6 +143,7 @@ def decide_eligibility(
         "code": "eligible",
         "hold": "",
         "review_on": None,
+        "reply_id": reply_id,
         "unsubscribed": False,
         "deal_closed": False,
         "delivery_status": None,
@@ -155,6 +163,7 @@ def evaluate_customer_eligibility(
     deal_row: dict[str, Any] | None = None,
     reply: dict[str, Any] | None = None,
     load_reply: bool = True,
+    exclude_task_id: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate canonical contact eligibility for a single customer."""
     day_str = today or today_iso(tz_name)
@@ -190,22 +199,26 @@ def evaluate_customer_eligibility(
         )
         deal_row = dict(raw_deal) if raw_deal else None
 
+    deliv_conds = [
+        task.c.tenant_id == tenant_id,
+        task.c.customer_id == cid,
+        or_(
+            delivery.c.status.in_(["queued", "sending", "unknown"]),
+            and_(
+                delivery.c.status == "accepted",
+                delivery.c.updated >= start_utc,
+                delivery.c.updated < end_utc,
+            ),
+        ),
+    ]
+    if exclude_task_id is not None:
+        deliv_conds.append(task.c.id != int(exclude_task_id))
+
     deliv_rows = (
         conn.execute(
             select(delivery.c.status)
             .select_from(task.join(delivery, delivery.c.task_id == task.c.id))
-            .where(
-                task.c.tenant_id == tenant_id,
-                task.c.customer_id == cid,
-                or_(
-                    delivery.c.status.in_(["queued", "sending", "unknown"]),
-                    and_(
-                        delivery.c.status == "accepted",
-                        delivery.c.updated >= start_utc,
-                        delivery.c.updated < end_utc,
-                    ),
-                ),
-            )
+            .where(*deliv_conds)
             .order_by(delivery.c.updated.desc())
         )
         .scalars()

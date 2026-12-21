@@ -93,6 +93,8 @@ def prometheus_metrics(
     if not settings.metrics_enabled:
         raise NotFoundError("指标接口未启用")
     expected = settings.metrics_token.strip()
+    if settings.is_production and not expected:
+        raise ForbiddenError("生产环境抓取 /api/v1/metrics 必须配置 SALES_METRICS_TOKEN")
     if expected:
         token = ""
         if authorization and authorization.lower().startswith("bearer "):

@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "same_physical_target_rejected": true,
+  "non_empty_function_target_rejected": true,
+  "tables_verified": 17,
+  "backup_ms": 836.05,
+  "restore_ms": 650.75,
+  "outbound_frozen_after_restore": true
+}

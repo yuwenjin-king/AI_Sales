@@ -825,6 +825,33 @@ section {
   margin-top: 10px;
 }
 
+.queue-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.queue .queue-pager button {
+  width: auto;
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.queue-error {
+  margin-top: 10px;
+}
+
+.hold-override-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--warn-border);
+}
+
 .queue button p {
   font-size: 12.5px;
   margin: 4px 0;

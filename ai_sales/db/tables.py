@@ -77,6 +77,14 @@ customer = Table(
     UniqueConstraint("tenant_id", "id", name="uq_customer_tenant_id"),
 )
 Index("ix_customer_tenant_owner_due", customer.c.tenant_id, customer.c.owner, customer.c.due)
+Index(
+    "ix_customer_tenant_owner_active_due",
+    customer.c.tenant_id,
+    customer.c.owner,
+    customer.c.blocked,
+    customer.c.due,
+    customer.c.id,
+)
 
 task = Table(
     "task",
@@ -105,6 +113,13 @@ Index(
     postgresql_where=text("state = 'pending'"),
 )
 Index("ix_task_tenant_state", task.c.tenant_id, task.c.state)
+Index(
+    "ix_task_tenant_state_cid_id",
+    task.c.tenant_id,
+    task.c.state,
+    task.c.customer_id,
+    task.c.id,
+)
 
 message = Table(
     "message",
@@ -128,6 +143,8 @@ message = Table(
     Column("approved_at", TZDateTime(), nullable=False),
     Column("invalidated_at", TZDateTime(), nullable=True),
     Column("invalidation_reason", String(120), nullable=False, server_default=""),
+    Column("approved_feedback_id", PK_INT, nullable=True),
+    Column("hold_override_reason", String(200), nullable=False, server_default=""),
     ForeignKeyConstraint(
         ["tenant_id", "task_id"],
         ["task.tenant_id", "task.id"],
@@ -209,6 +226,7 @@ delivery = Table(
 )
 Index("delivery_status", delivery.c.status)
 Index("ix_delivery_status_updated", delivery.c.status, delivery.c.updated)
+Index("ix_delivery_task_status_upd", delivery.c.task_id, delivery.c.status, delivery.c.updated)
 
 pipeline = Table(
     "pipeline",
@@ -582,6 +600,7 @@ agent_feedback = Table(
     Column("customer_id", PK_INT, nullable=True),
     Column("actor", String(255), nullable=False),
     Column("actor_id", PK_INT, nullable=True),
+    Column("recorded_on", String(10), nullable=True),
     Column("review_on", String(10), nullable=True),
     Column("verdict", String(20), nullable=False),
     Column("feedback_type", String(32), nullable=False, server_default=""),
@@ -606,6 +625,12 @@ agent_feedback = Table(
     ),
 )
 Index("ix_feedback_customer", agent_feedback.c.tenant_id, agent_feedback.c.customer_id, agent_feedback.c.id)
+Index(
+    "ix_feedback_tenant_review",
+    agent_feedback.c.tenant_id,
+    agent_feedback.c.review_on,
+    agent_feedback.c.customer_id,
+)
 Index("ix_agent_feedback_task", agent_feedback.c.tenant_id, agent_feedback.c.task_id, agent_feedback.c.id)
 
 draft_snapshot = Table(
@@ -643,7 +668,7 @@ outbound_policy = Table(
     Column("pause_reason", String(200), nullable=False, server_default=""),
     Column("updated_at", TZDateTime(), nullable=True),
     Column("updated_by", String(255), nullable=False, server_default=""),
-    CheckConstraint("daily_limit BETWEEN 0 AND 10000", name="ck_outbound_daily_limit"),
+    CheckConstraint("daily_limit BETWEEN 0 AND 20", name="ck_outbound_daily_limit"),
 )
 
 outbound_quota = Table(

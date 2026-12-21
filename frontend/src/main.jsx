@@ -53,17 +53,37 @@ const ICONS = {
   menu: "M4 6h16M4 12h16M4 18h16",
 };
 
-function Editor({ item, data, run, busy }) {
-  const [subject, title] = useState(item.subject);
-  const [body, write] = useState(item.body);
+function Editor({ item, data, run, busy, onDirtyChange }) {
+  const [subject, title] = useState(item.subject || "");
+  const [body, write] = useState(item.body || "");
   const [confirmed, check] = useState(false);
-  useEffect(() => { check(false); }, [data]);
+  const [overrideHold, setOverrideHold] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  useEffect(() => {
+    check(false);
+    setOverrideHold(false);
+    setOverrideReason("");
+  }, [data, item.id, item.version]);
+  const isDirty = subject !== (item.subject || "") || body !== (item.body || "");
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
   const [review, setReview] = useState(null);
   const draft = { version: item.version, subject, body };
   function reviewed(issues) {
     setReview({ ...draft, issues });
   }
   const disabled = busy || !data.enabled;
+  const isHardBlockedHold =
+    item.eligibility_code === "delivery_unknown" ||
+    item.eligibility_code === "delivery_in_flight";
+  const isOverridableHold =
+    item.bucket === "hold" && !isHardBlockedHold;
+  const holdBlocksApprove =
+    isHardBlockedHold ||
+    (isOverridableHold &&
+      (!overrideHold || overrideReason.trim().length < 3));
   return (
     <section className="editor">
       <div className="line editor-head">
@@ -144,6 +164,35 @@ function Editor({ item, data, run, busy }) {
         />
       </label>
       <DraftReview item={item} draft={draft} reviewed={reviewed} review={review} />
+      {item.bucket === "hold" && (
+        <article className="warning">
+          <strong>暂缓联系约束：</strong>
+          {item.hold || item.reasons?.[0] || "当前客户处于暂缓联系状态，默认禁止批准外发。"}
+          {isOverridableHold && (
+            <div className="hold-override-box">
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={overrideHold}
+                  onChange={(e) => setOverrideHold(e.target.checked)}
+                />{" "}
+                已知悉暂缓建议，确需例外联系
+              </label>
+              {overrideHold && (
+                <label>
+                  例外联系原因（必填，3–200 字）
+                  <input
+                    maxLength={200}
+                    placeholder="例如：客户来电主动要求补发方案"
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+        </article>
+      )}
       {data.live && (
         <article className="warning">
           真实发件渠道：{data.sender || "未配置，无法发送"} → {item.email}
@@ -180,6 +229,7 @@ function Editor({ item, data, run, busy }) {
           disabled={
             disabled ||
             !confirmed ||
+            holdBlocksApprove ||
             !body.trim() ||
             !subject.trim() ||
             (data.live && !data.sender)
@@ -194,14 +244,20 @@ function Editor({ item, data, run, busy }) {
                   item.email +
                   " 提交真实邮件？",
               )
-            )
-              run("tasks/" + item.id + "/approve", {
+            ) {
+              const payload = {
                 version: item.version,
                 body,
                 subject,
                 confirm: "yes",
                 sender: data.sender,
-              });
+              };
+              if (isOverridableHold && overrideHold) {
+                payload.override_hold = "yes";
+                payload.override_reason = overrideReason.trim();
+              }
+              run("tasks/" + item.id + "/approve", payload);
+            }
           }}
         >
           {data.live ? "批准并提交真实邮件" : "批准并模拟发送"} →
@@ -238,48 +294,130 @@ const pages = {
 function Inbox({ data, run, busy }) {
   const [search, filter] = useState("");
   const [bucket, setBucket] = useState("all");
+  const [page, setPage] = useState(1);
   const [id, pick] = useState(Number(location.hash.split("task=")[1]));
-  const [queueData, setQueueData] = useState(null);
+  const [queueState, setQueueState] = useState(null);
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [queueError, setQueueError] = useState("");
+  const [retryTick, setRetryTick] = useState(0);
+  const [dirty, setDirty] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [batchResult, setBatchResult] = useState(null);
   const [batchBusy, setBatchBusy] = useState(false);
+  const reqSeqRef = React.useRef(0);
   const fallbackTasks = data.tasks || [];
+  const pageSize = 50;
+  const trimmedSearch = search.trim();
+  const queryKey = JSON.stringify([bucket, page, trimmedSearch]);
 
   useEffect(() => {
+    const seq = ++reqSeqRef.current;
     const controller = new AbortController();
-    const term = search.trim();
+    const term = trimmedSearch;
+    setQueueLoading(true);
+    setQueueError("");
     const timer = setTimeout(() => {
-      const qs = new URLSearchParams({ bucket, page_size: "100" });
+      const qs = new URLSearchParams({
+        bucket,
+        page: String(page),
+        page_size: String(pageSize),
+      });
       if (term) qs.set("q", term);
       fetchJson("priority-queue?" + qs.toString(), { signal: controller.signal })
-        .then((res) => setQueueData(res))
-        .catch(() => {});
+        .then((res) => {
+          if (seq !== reqSeqRef.current) return;
+          setQueueState({ key: queryKey, data: res });
+          setQueueError("");
+          setQueueLoading(false);
+        })
+        .catch((err) => {
+          if (err?.name === "AbortError" || seq !== reqSeqRef.current) return;
+          // Never retain stale queue items or editor target on failed search/load (R03 / F2).
+          setQueueState(null);
+          setQueueError(err?.message || "队列加载失败，请重试");
+          setQueueLoading(false);
+        });
     }, term ? 150 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [search, bucket, data]);
+  }, [trimmedSearch, bucket, page, retryTick, data, queryKey]);
 
+  const queueData =
+    queueState && queueState.key === queryKey ? queueState.data : null;
+  const isQueryTransition = Boolean(queueState && queueState.key !== queryKey);
   const counts = queueData?.counts || {
     priority: 0,
-    normal: fallbackTasks.length,
+    normal: data.pending_total ?? fallbackTasks.length,
     hold: 0,
-    total: fallbackTasks.length,
+    total: data.pending_total ?? fallbackTasks.length,
     deferred_review: 0,
   };
-  const visible = queueData
-    ? queueData.items
-    : fallbackTasks.filter((t) =>
-        [t.company, t.contact, t.email, t.note]
-          .join(" ")
-          .toLowerCase()
-          .includes(search.toLowerCase()),
-      );
-  const active =
-    visible.find((t) => t.id === id) ||
-    fallbackTasks.find((t) => t.id === id) ||
-    visible[0];
+  const isFilteredOrPaged = Boolean(trimmedSearch) || bucket !== "all" || page > 1;
+  // Strictly bind visible items to the active queryKey result (P0-02 / F2):
+  // never show stale items during search debounce, in-flight query transition, or error.
+  const visible =
+    queueError || isQueryTransition
+      ? []
+      : queueData
+        ? queueData.items
+        : isFilteredOrPaged
+          ? []
+          : fallbackTasks;
+  const pagination = queueData?.pagination || null;
+  // Only edit a task present in the current visible queue; empty filter results show no old editor (F2).
+  const active = visible.find((t) => t.id === id) || visible[0] || null;
+
+  useEffect(() => {
+    if (!queueData) return;
+    const visibleIds = new Set(visible.map((t) => t.id));
+    if (visible.length === 0) {
+      if (id !== 0) pick(0);
+    } else if (!visibleIds.has(id)) {
+      pick(visible[0].id);
+    }
+    setSelectedIds((prev) => {
+      const next = prev.filter((tid) => visibleIds.has(tid));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [queueData, visible, id]);
+
+  function confirmDiscard() {
+    if (!dirty) return true;
+    return window.confirm("当前草稿有未保存的修改，切换后将丢失，是否继续？");
+  }
+
+  function pickTask(nextId) {
+    if (nextId === active?.id) return;
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    pick(nextId);
+  }
+
+  function changeBucket(nextBucket) {
+    if (nextBucket === bucket) return;
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    setBucket(nextBucket);
+    setPage(1);
+  }
+
+  function changeSearch(nextValue) {
+    if (nextValue === search) return;
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    filter(nextValue);
+    setPage(1);
+  }
+
+  function changePage(nextPage) {
+    if (nextPage === page || nextPage < 1) return;
+    if (pagination && nextPage > pagination.pages) return;
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    setPage(nextPage);
+  }
 
   function toggleSelect(taskId) {
     setSelectedIds((prev) => {
@@ -342,7 +480,9 @@ function Inbox({ data, run, busy }) {
         <section className="queue">
           <div className="line queue-head">
             <h3>待办队列</h3>
-            <span className="badge">{visible.length} 项</span>
+            <span className="badge">
+              {pagination ? `${visible.length}/${pagination.total}` : `${visible.length}`} 项
+            </span>
           </div>
           <div className="bucket-tabs" role="tablist" aria-label="跟进优先级视图">
             {bucketTabs.map(([k, label, n]) => (
@@ -352,7 +492,7 @@ function Inbox({ data, run, busy }) {
                 role="tab"
                 aria-selected={bucket === k}
                 className={bucket === k ? "bucket-tab on" : "bucket-tab"}
-                onClick={() => setBucket(k)}
+                onClick={() => changeBucket(k)}
               >
                 {label} <span>{n}</span>
               </button>
@@ -363,13 +503,13 @@ function Inbox({ data, run, busy }) {
             type="search"
             placeholder="搜索公司、联系人或邮箱…"
             value={search}
-            onChange={(e) => filter(e.target.value)}
+            onChange={(e) => changeSearch(e.target.value)}
           />
           <div className="batch-bar">
             <button
               type="button"
               className="soft"
-              disabled={!visible.length}
+              disabled={!visible.length || queueLoading}
               onClick={selectTopBatch}
             >
               选前 {Math.min(20, visible.length)} 项
@@ -395,6 +535,18 @@ function Inbox({ data, run, busy }) {
               </button>
             )}
           </div>
+          {queueError && (
+            <article className="warning queue-error" role="alert">
+              <p>{queueError}</p>
+              <button
+                type="button"
+                className="soft"
+                onClick={() => setRetryTick((n) => n + 1)}
+              >
+                重试加载
+              </button>
+            </article>
+          )}
           <div className="queue-list">
             {visible.map((t) => {
               const [tagText, tagCls] = priorityTag(t);
@@ -416,7 +568,7 @@ function Inbox({ data, run, busy }) {
                   <button
                     type="button"
                     className="queue-pick"
-                    onClick={() => pick(t.id)}
+                    onClick={() => pickTask(t.id)}
                   >
                     <div className="line">
                       <b>{t.company}</b>
@@ -440,12 +592,41 @@ function Inbox({ data, run, busy }) {
                 </div>
               );
             })}
-            {!visible.length && (
+            {!queueError && !visible.length && (
               <div className="empty-inline">
-                <p>{search ? "没有匹配的待办客户" : "当前分类下暂无待审批草稿"}</p>
+                <p>
+                  {queueLoading
+                    ? "正在加载待办队列…"
+                    : search
+                      ? "没有匹配的待办客户"
+                      : "当前分类下暂无待审批草稿"}
+                </p>
               </div>
             )}
           </div>
+          {pagination && pagination.pages > 1 && (
+            <div className="queue-pager" aria-label="队列分页">
+              <button
+                type="button"
+                className="soft"
+                disabled={page <= 1 || queueLoading}
+                onClick={() => changePage(page - 1)}
+              >
+                上一页
+              </button>
+              <small>
+                第 {pagination.page} / {pagination.pages} 页
+              </small>
+              <button
+                type="button"
+                className="soft"
+                disabled={page >= pagination.pages || queueLoading}
+                onClick={() => changePage(page + 1)}
+              >
+                下一页
+              </button>
+            </div>
+          )}
         </section>
         <div className="desk-main">
           {batchResult && (
@@ -478,7 +659,7 @@ function Inbox({ data, run, busy }) {
                         <button
                           type="button"
                           className="soft"
-                          onClick={() => pick(r.task_id)}
+                          onClick={() => pickTask(r.task_id)}
                         >
                           查看草稿 →
                         </button>
@@ -506,15 +687,33 @@ function Inbox({ data, run, busy }) {
               </div>
             </section>
           )}
-          {active ? (
+          {queueError ? (
+            <section className="empty-state">
+              <h2>队列加载失败</h2>
+              <p>{queueError}。为防止误操作其他客户草稿，当前编辑区已暂停显示。</p>
+              <button
+                type="button"
+                onClick={() => setRetryTick((n) => n + 1)}
+              >
+                重试加载队列
+              </button>
+            </section>
+          ) : active ? (
             <Editor
               key={active.id + "-" + active.version}
               item={active}
+              onDirtyChange={setDirty}
               {...{ data, run, busy }}
             />
           ) : (
             <section className="empty-state">
-              <h2>{search ? "未找到匹配任务" : "所有到期跟进均已处理完毕"}</h2>
+              <h2>
+                {queueLoading
+                  ? "正在加载待办…"
+                  : search
+                    ? "未找到匹配任务"
+                    : "所有到期跟进均已处理完毕"}
+              </h2>
               <p>您可以扫描最新到期客户，或前往客户中心导入和更新客户档案。</p>
               <div className="btn-group">
                 <button
@@ -538,7 +737,7 @@ function Inbox({ data, run, busy }) {
 function buildNavigation(data) {
   const admin = data.role === "admin";
   const manager = data.role === "manager";
-  const pendingCount = data.tasks?.length || 0;
+  const pendingCount = data.pending_total ?? data.tasks?.length ?? 0;
 
   const coreModules = [
     !manager && {

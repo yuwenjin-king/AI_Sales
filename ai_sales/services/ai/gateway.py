@@ -10,6 +10,7 @@ import os
 import threading
 from time import monotonic, sleep, time
 from typing import Any
+from urllib.parse import urlsplit
 
 import redis
 import requests
@@ -192,6 +193,11 @@ def chat(
 
     if max_output_tokens is not None:
         payload["max_tokens"] = max_output_tokens
+    host = (urlsplit(url).hostname or "").lower()
+    if host == "aliyuncs.com" or host.endswith(".aliyuncs.com"):
+        # Disable implicit chain-of-thought on Aliyun MaaS/DashScope reasoning models
+        # so structured JSON/question calls stay fast and never exhaust max_tokens.
+        payload["enable_thinking"] = False
 
     attempts = max(1, retries + 1)
     for attempt in range(attempts):

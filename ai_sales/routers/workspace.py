@@ -217,6 +217,19 @@ def workspace_state(
     search = _search_condition(q)
     if search is not None:
         task_filters.append(search)
+    pending_total = int(
+        ctx.conn.execute(
+            select(func.count())
+            .select_from(
+                task.join(
+                    customer,
+                    and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+                )
+            )
+            .where(*task_filters)
+        ).scalar()
+        or 0
+    )
     tasks = (
         ctx.conn.execute(
             select(
@@ -252,11 +265,12 @@ def workspace_state(
             )
             .where(*task_filters)
             .order_by(customer.c.due, task.c.id)
+            .limit(100)
         )
         .mappings()
         .all()
     )
-    data.update(dict(counts), tasks=[dict(row) for row in tasks])
+    data.update(dict(counts), pending_total=pending_total, tasks=[dict(row) for row in tasks])
     return data
 
 
@@ -339,10 +353,13 @@ def home(
             )
             .where(*task_filters)
             .order_by(customer.c.due, task.c.id)
+            .limit(page_size)
+            .offset(offset)
         )
         .mappings()
         .all()
     )
+    page_cids = [int(c["id"]) for c in customers_rows]
     messages_rows = (
         ctx.conn.execute(
             select(message, task.c.customer_id, delivery.c.status)
@@ -357,13 +374,14 @@ def home(
                     and_(task.c.customer_id == customer.c.id, customer.c.tenant_id == task.c.tenant_id),
                 )
             )
-            .where(*message_filters)
+            .where(*message_filters, customer.c.id.in_(page_cids))
             .order_by(message.c.id.desc())
-            .limit(page_size)
-            .offset(offset)
+            .limit(page_size * 5)
         )
         .mappings()
         .all()
+        if page_cids
+        else []
     )
     current = next((t for t in tasks_rows if t["tid"] == task_id), tasks_rows[0] if tasks_rows else None)
     return present(
@@ -737,6 +755,7 @@ def approve_task(
             int(row["cid"]),
             ctx.timezone,
             contact_row={"email": row["email"], "blocked": 0},
+            exclude_task_id=tid,
         )
         if elig["unsubscribed"]:
             raise ConflictError("客户已退订或标记拒收，无法批准外发")
@@ -744,10 +763,25 @@ def approve_task(
             raise ConflictError("客户商机已结单，无法批准外发")
         if elig["code"] == "delivery_unknown":
             raise ConflictError("该客户存在状态未知的投递记录，请先在发件箱核实后再批准")
+        if elig["code"] == "delivery_in_flight":
+            raise ConflictError("该客户已有排队或发送中的邮件，请勿重复批准")
+
+        hold_override_reason = ""
+        if elig["status"] == "hold":
+            override_confirmed = form_str(form, "override_hold", default="") == "yes"
+            raw_override_reason = form_str(form, "override_reason", default="").strip()
+            if not override_confirmed or not 3 <= len(raw_override_reason) <= 200:
+                raise ConflictError(
+                    f"客户当前处于暂缓联系状态（{elig['hold']}），默认禁止发送；"
+                    "确需例外联系请勾选显式确认并填写 3 至 200 字原因"
+                )
+            hold_override_reason = raw_override_reason
+
         if ctx.flow["live"]:
+            requested_sender = form_str(form, "sender", default="")
             if (
                 not ctx.sender
-                or form_str(form, "sender", default="") != ctx.sender
+                or requested_sender != ctx.sender
                 or not valid_address(row["email"])
                 or "\r" in subject
                 or "\n" in subject
@@ -758,6 +792,7 @@ def approve_task(
                 ctx.tenant,
                 str(row["email"]),
                 ctx.timezone,
+                sender=requested_sender,
                 settings=ctx.settings,
             )
             if not allowed:
@@ -802,6 +837,8 @@ def approve_task(
             "approved_at": now,
             "invalidated_at": None,
             "invalidation_reason": "",
+            "approved_feedback_id": elig["reply_id"],
+            "hold_override_reason": hold_override_reason,
         }
         existing_message = (
             conn.execute(
@@ -861,9 +898,14 @@ def approve_task(
                 content_digest=content_digest,
                 sender_config_version=sender_config_revision,
             )
+            override_suffix = (
+                f" hold_override=1 override_reason={hold_override_reason}"
+                if hold_override_reason
+                else ""
+            )
             detail = (
                 f"mode=live approval_id={message_id} version={new_version} "
-                f"recipient_digest={digest_text(str(row['email']))[:16]}"
+                f"recipient_digest={digest_text(str(row['email']))[:16]}{override_suffix}"
             )
             record_audit_ctx(ctx, conn, "task_approve", resource=f"task:{tid}", detail=detail)
             enqueue_event(
@@ -888,9 +930,14 @@ def approve_task(
             .where(customer.c.tenant_id == ctx.tenant, customer.c.id == int(row["cid"]))
             .values(due=next_due)
         )
+        override_suffix = (
+            f" hold_override=1 override_reason={hold_override_reason}"
+            if hold_override_reason
+            else ""
+        )
         detail = (
             f"mode=simulated approval_id={message_id} version={new_version} "
-            f"recipient_digest={digest_text(str(row['email']))[:16]}"
+            f"recipient_digest={digest_text(str(row['email']))[:16]}{override_suffix}"
         )
         record_audit_ctx(ctx, conn, "task_approve", resource=f"task:{tid}", detail=detail)
         enqueue_event(

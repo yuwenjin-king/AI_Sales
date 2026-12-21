@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import difflib
 import re
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.engine import Connection
 
 from ai_sales.core.errors import BadRequestError
-from ai_sales.core.time import utc_now
+from ai_sales.core.time import format_local, utc_now
 from ai_sales.db.tables import (
     agent_feedback,
     agent_run,
@@ -20,6 +21,7 @@ from ai_sales.db.tables import (
     unsubscribe,
     workspace,
 )
+from ai_sales.services.ai.followup import REVIEW_DAYS
 
 VERDICTS = ("accepted", "edited", "rejected", "manual")
 FEEDBACK_TYPES = ("", "interested", "needs_time", "not_interested", "unsubscribed", "other")
@@ -141,6 +143,18 @@ def record_feedback(
         raise BadRequestError("无效的客户反馈类型")
     if len(reason) > 500:
         raise BadRequestError("反馈原因最多 500 字")
+    now = utc_now()
+    tz_name = conn.execute(
+        select(workspace.c.timezone).where(workspace.c.id == tenant_id)
+    ).scalar()
+    local_stamp = format_local(now, str(tz_name) if tz_name else None) or now.date().isoformat()
+    recorded_day = date.fromisoformat(local_stamp[:10])
+    recorded_on = recorded_day.isoformat()
+    default_review_on = (
+        (recorded_day + timedelta(days=REVIEW_DAYS[feedback_type])).isoformat()
+        if feedback_type in REVIEW_DAYS
+        else None
+    )
     row = (
         conn.execute(
             insert(agent_feedback)
@@ -150,12 +164,20 @@ def record_feedback(
                 customer_id=customer_id,
                 actor=actor[:255],
                 actor_id=actor_id,
+                recorded_on=recorded_on,
+                review_on=default_review_on,
                 verdict=verdict,
                 feedback_type=feedback_type,
                 reason=reason,
-                created_at=utc_now(),
+                created_at=now,
             )
-            .returning(agent_feedback.c.id, agent_feedback.c.verdict, agent_feedback.c.feedback_type)
+            .returning(
+                agent_feedback.c.id,
+                agent_feedback.c.verdict,
+                agent_feedback.c.feedback_type,
+                agent_feedback.c.recorded_on,
+                agent_feedback.c.review_on,
+            )
         )
         .mappings()
         .one()

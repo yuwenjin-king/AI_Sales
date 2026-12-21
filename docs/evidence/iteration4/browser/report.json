@@ -1,0 +1,219 @@
+{
+  "suite": "A6 browser release regression",
+  "status": "passed",
+  "error": null,
+  "started_at": "2026-12-21T22:26:55+08:00",
+  "finished_at": "2026-12-21T22:27:10+08:00",
+  "version": {
+    "app": "1.0.0",
+    "git_commit": "8e8c169f159d047d0095e3ee3689bc51ee0c5432",
+    "git_dirty": true,
+    "python": "3.10.3",
+    "platform": "macOS-14.8.3-arm64-arm-64bit",
+    "chrome": "Chrome/159.0.8154.110"
+  },
+  "scope": {
+    "tenant": "隔离 SQLite 测试库；第一企业 tenant_id=3，第二企业 tenant_id=4",
+    "data": "全部为合成客户与摘要，不含真实企业或个人信息",
+    "network": "仅本机回环：Uvicorn、Chrome CDP、Mock 模型、本地 TLS SMTP；无外部投递",
+    "owner": "AI Sales 研发与测试（本地自动化验收）"
+  },
+  "cases": [
+    {
+      "id": "A6-01",
+      "name": "注册企业并配置模型",
+      "started_at": "2026-12-21T22:26:58+08:00",
+      "status": "passed",
+      "details": {
+        "tenant_id": 3,
+        "model": "qwen3.8-omni-flash",
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/01-registered.png"
+      },
+      "duration_seconds": 0.511
+    },
+    {
+      "id": "A6-02",
+      "name": "CSV 导入、重复文件与无效行",
+      "started_at": "2026-12-21T22:26:58+08:00",
+      "status": "passed",
+      "details": {
+        "first_import": "新增 2，重复 1，错误 1",
+        "reimport": "新增 0，重复 3，错误 1",
+        "customers": [
+          [
+            "星云科技",
+            "zhang@example.com"
+          ],
+          [
+            "海风贸易",
+            "li@example.com"
+          ]
+        ],
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/02-imported.png"
+      },
+      "duration_seconds": 0.39
+    },
+    {
+      "id": "A6-03",
+      "name": "查找客户与待办队列、扫描生成草稿",
+      "started_at": "2026-12-21T22:26:59+08:00",
+      "status": "passed",
+      "details": {
+        "customer_search": "海风 filters to 海风贸易, clear restores both",
+        "scan": "新增 2 条草稿",
+        "queue_search": "1 matching task + editor switched; empty search hides editor; 2 restored",
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/03-desk-queue.png"
+      },
+      "duration_seconds": 0.798
+    },
+    {
+      "id": "R03-01",
+      "name": "工作台未保存提醒、失败/慢响应隔离与批量预览",
+      "started_at": "2026-12-21T22:27:00+08:00",
+      "status": "passed",
+      "details": {
+        "unsaved_guard": true,
+        "failed_search_clears_editor": true,
+        "slow_response_race_safe": true,
+        "batch_preview_count": 2,
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/03b-consistency-batch.png"
+      },
+      "duration_seconds": 1.703
+    },
+    {
+      "id": "A6-04",
+      "name": "模型超时保留原稿，随后生成成功",
+      "started_at": "2026-12-21T22:27:01+08:00",
+      "status": "passed",
+      "details": {
+        "timeout": "first model call exceeded SALES_MODEL_TIMEOUT=1 and kept draft",
+        "requests": 2,
+        "generated_subject": "AI 生成主题",
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/04-generated.png"
+      },
+      "duration_seconds": 1.224
+    },
+    {
+      "id": "A6-05",
+      "name": "修改草稿、审批并模拟投递",
+      "started_at": "2026-12-21T22:27:02+08:00",
+      "status": "passed",
+      "details": {
+        "draft_edit": "人工修改主题",
+        "task": [
+          [
+            "simulated",
+            3,
+            "人工修改主题"
+          ]
+        ],
+        "message": [
+          [
+            "人工修改主题",
+            "zhang@example.com",
+            "admin@example.org",
+            null
+          ]
+        ],
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/05-outbox-simulated.png"
+      },
+      "duration_seconds": 0.393
+    },
+    {
+      "id": "A6-06",
+      "name": "退订与审计日志查看",
+      "started_at": "2026-12-21T22:27:03+08:00",
+      "status": "passed",
+      "details": {
+        "unsubscribe": "退订页显示退订已完成，客户标记已禁联",
+        "audit_actions": [
+          "register",
+          "model_select",
+          "task_draft_edit",
+          "task_approve",
+          "customer_unsubscribe",
+          "usage_reconcile"
+        ],
+        "screenshots": [
+          "docs/evidence/iteration4/browser/screenshots/06-unsubscribed.png",
+          "docs/evidence/iteration4/browser/screenshots/07-audit.png"
+        ]
+      },
+      "duration_seconds": 0.98
+    },
+    {
+      "id": "A6-07",
+      "name": "Worker 重启后恢复已提交的真实投递",
+      "started_at": "2026-12-21T22:27:04+08:00",
+      "status": "passed",
+      "details": {
+        "worker1_exit": 0,
+        "worker2_exit": 0,
+        "queued_while_worker_down": true,
+        "smtp_messages": [
+          {
+            "peer": [
+              "127.0.0.1",
+              52214
+            ],
+            "from": "test@example.org",
+            "to": [
+              "li@example.com"
+            ],
+            "subject": "=?utf-8?b?5rW36aOO6LS45piT5LqM5qyh56Gu6K6k?=",
+            "message_id": "<179786322700.65945.675109568584023270@example.org>",
+            "bytes": 717
+          }
+        ],
+        "delivery": [
+          [
+            "accepted",
+            null
+          ]
+        ],
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/08-outbox-live-accepted.png"
+      },
+      "duration_seconds": 4.355
+    },
+    {
+      "id": "AG-01",
+      "name": "本地规划、确认记忆与客户反馈改期",
+      "started_at": "2026-12-21T22:27:08+08:00",
+      "status": "passed",
+      "details": {
+        "review_on": "2026-12-28",
+        "external_calls": 0,
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/feedback-review.png"
+      },
+      "duration_seconds": 1.065
+    },
+    {
+      "id": "A6-08",
+      "name": "跨租户越权访问与代批拒绝",
+      "started_at": "2026-12-21T22:27:09+08:00",
+      "status": "passed",
+      "details": {
+        "other_tenant": 4,
+        "profile_idor": "服务访问受限, first tenant data absent",
+        "approve_idor_status": 404,
+        "first_tenant_message_unchanged": [
+          [
+            "人工修改主题",
+            "admin@example.org",
+            3
+          ]
+        ],
+        "screenshot": "docs/evidence/iteration4/browser/screenshots/09-idor-profile-blocked.png"
+      },
+      "duration_seconds": 0.513
+    }
+  ],
+  "model_requests": 2,
+  "log_excerpts": {
+    "uvicorn": "INFO:     Started server process [65945]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:51953 (Press CTRL+C to quit)\nINFO:     127.0.0.1:51978 - \"GET /api/v1/livez HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /studio/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52038 - \"GET /static/ui/assets/index-BJRnn4C0.css HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /static/ui/assets/index-DuwFbHjp.js HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /favicon.ico HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52038 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52038 - \"GET /api/v1/priority-queue?bucket=all&page=1&page_size=50 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"POST /api/v1/model HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52037 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"POST /api/v1/import HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"POST /api/v1/scan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/\n... (truncated) ...\n52087 - \"POST /api/v1/scan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/customers HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/priority-queue?bucket=all&page=1&page_size=50 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/3/plan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/memory/3 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/3/plan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/3/feedback HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/priority-queue?bucket=all&page=1&page_size=50 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/3/plan HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/3/defer HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/priority-queue?bucket=all&page=1&page_size=50 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/logout HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"POST /api/v1/register HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52087 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/priority-queue?bucket=all&page=1&page_size=50 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"GET /api/v1/profile/1 HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:52164 - \"GET /api/v1/workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:52164 - \"POST /api/v1/tasks/1/approve HTTP/1.1\" 404 Not Found\n",
+    "workers": [
+      "2026-12-21 22:27:06,595 INFO [65997] [-] sales.worker: 后台任务进程已启动\n2026-12-21 22:27:06,657 INFO [65997] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-21 22:27:06,657 INFO [65997] [-] sales.worker: 后台任务进程已退出\n",
+      "2026-12-21 22:27:08,005 INFO [65998] [-] sales.worker: 后台任务进程已启动\n2026-12-21 22:27:08,588 INFO [65998] [-] sales.worker: 收到信号 15，处理完当前任务后退出\n2026-12-21 22:27:08,588 INFO [65998] [-] sales.worker: 后台任务进程已退出\n"
+    ]
+  }
+}

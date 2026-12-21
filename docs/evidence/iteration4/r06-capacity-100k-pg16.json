@@ -1,0 +1,45 @@
+{
+  "ok": true,
+  "total_customers": 100000,
+  "tenants": 2,
+  "customers_per_tenant": 50000,
+  "concurrency": 20,
+  "duration_seconds": 15.0,
+  "seed_seconds": 3.02,
+  "total_ops": 2031,
+  "total_errors": 0,
+  "error_rate": 0.0,
+  "overall_p95_ms": 334.03,
+  "per_op": {
+    "customer_list": {
+      "count": 413,
+      "p50_ms": 45.93,
+      "p95_ms": 99.33,
+      "max_ms": 197.19
+    },
+    "customer_search": {
+      "count": 413,
+      "p50_ms": 50.63,
+      "p95_ms": 113.44,
+      "max_ms": 184.85
+    },
+    "priority_queue_p1": {
+      "count": 411,
+      "p50_ms": 247.23,
+      "p95_ms": 406.66,
+      "max_ms": 549.3
+    },
+    "priority_queue_p3": {
+      "count": 400,
+      "p50_ms": 239.02,
+      "p95_ms": 356.16,
+      "max_ms": 483.95
+    },
+    "manager_cockpit": {
+      "count": 394,
+      "p50_ms": 62.14,
+      "p95_ms": 129.71,
+      "max_ms": 221.11
+    }
+  }
+}

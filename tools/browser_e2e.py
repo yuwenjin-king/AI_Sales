@@ -762,22 +762,152 @@ class E2E:
             b.set_search("海风", aria_label="搜索")
             b.wait(
                 "document.querySelectorAll('.queue-list button').length === 1 && "
-                "document.querySelector('.queue-list').innerText.includes('海风贸易')",
-                desc="workbench queue search filters tasks",
+                "document.querySelector('.queue-list').innerText.includes('海风贸易') && "
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('海风贸易'))",
+                desc="workbench queue search filters tasks AND switches editor target (F2)",
+            )
+            # Empty search result must hide stale editor (F2).
+            b.set_search("不存在客户XYZ", aria_label="搜索")
+            b.wait(
+                "document.querySelectorAll('.queue-list button').length === 0 && "
+                "document.body.innerText.includes('未找到匹配任务') && "
+                "!Array.from(document.querySelectorAll('label')).some(l => l.innerText.includes('邮件主题'))",
+                desc="empty search hides stale editor (F2)",
             )
             b.set_search("", aria_label="搜索")
             b.wait(
                 "document.querySelectorAll('.queue-list button').length === 2",
                 desc="workbench queue search clears",
             )
+            # Ensure 星云科技 is selected again for subsequent A6-04 assertions.
+            b.eval(
+                """(() => {
+                  const btn = Array.from(document.querySelectorAll('.queue-list button'))
+                    .find((el) => el.innerText.includes('星云科技'));
+                  if (btn) btn.click();
+                })()"""
+            )
+            b.wait(
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('星云科技'))",
+                desc="re-select 星云科技",
+            )
             return {
                 "customer_search": "海风 filters to 海风贸易, clear restores both",
                 "scan": "新增 2 条草稿",
-                "queue_search": "1 matching task then 2 restored",
+                "queue_search": "1 matching task + editor switched; empty search hides editor; 2 restored",
                 "screenshot": b.screenshot("03-desk-queue"),
             }
 
         self.record_case("A6-03", "查找客户与待办队列、扫描生成草稿", search_customers)
+
+        def workbench_consistency_and_batch_preview():
+            # 1. Unsaved edit guard prompts on switching tasks and keeps edits when declined.
+            b.set_labeled("邮件主题", "未保存草稿测试主题")
+            b.eval(
+                """(() => {
+                  window.__confirmMsgs = [];
+                  window.confirm = (msg) => { window.__confirmMsgs.push(String(msg)); return false; };
+                })()"""
+            )
+            b.eval(
+                """(() => {
+                  const btn = Array.from(document.querySelectorAll('.queue-list button'))
+                    .find((el) => el.innerText.includes('海风贸易'));
+                  if (!btn) throw new Error('海风贸易 button not found');
+                  btn.click();
+                })()"""
+            )
+            msgs = b.eval("window.__confirmMsgs")
+            assert msgs and any("未保存" in m for m in msgs), msgs
+            assert b.value_of_labeled("邮件主题") == "未保存草稿测试主题"
+            # Accept discard and switch back to 星云科技.
+            b.eval("window.confirm = () => true;")
+            b.eval(
+                """(() => {
+                  const btn = Array.from(document.querySelectorAll('.queue-list button'))
+                    .find((el) => el.innerText.includes('海风贸易'));
+                  if (btn) btn.click();
+                })()"""
+            )
+            b.wait(
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('海风贸易'))",
+                desc="switched to 海风贸易 after confirming discard",
+            )
+
+            # 2. Failed queue search shows error state and NEVER leaves stale editor visible.
+            b.eval(
+                """(() => {
+                  window.__origFetch = window.fetch;
+                  window.fetch = (input, init) => {
+                    const url = typeof input === 'string' ? input : (input?.url || '');
+                    if (url.includes('priority-queue') && url.includes('failcase')) {
+                      return Promise.reject(new Error('模拟搜索接口故障'));
+                    }
+                    if (url.includes('priority-queue') && url.includes('slowcase')) {
+                      return new Promise((resolve) =>
+                        setTimeout(() => resolve(window.__origFetch(input, init)), 600)
+                      );
+                    }
+                    return window.__origFetch(input, init);
+                  };
+                })()"""
+            )
+            b.set_search("failcase", aria_label="搜索")
+            b.wait_text("队列加载失败")
+            assert not b.eval(
+                "Array.from(document.querySelectorAll('label')).some(l => l.innerText.includes('邮件主题'))"
+            )
+
+            # 3. Slow out-of-order response must not overwrite a newer search result.
+            b.set_search("slowcase", aria_label="搜索")
+            time.sleep(0.22)
+            b.set_search("海风", aria_label="搜索")
+            b.wait(
+                "document.querySelectorAll('.queue-list button').length === 1 && "
+                "document.querySelector('.queue-list').innerText.includes('海风贸易')",
+                desc="fast search resolves to 海风贸易",
+            )
+            time.sleep(0.75)
+            assert b.eval("document.querySelectorAll('.queue-list button').length === 1")
+            assert "海风贸易" in b.eval("document.querySelector('.queue-list').innerText")
+            b.eval("window.fetch = window.__origFetch; delete window.__origFetch;")
+
+            # 4. Batch local plan preview across 2 tasks (strictly read-only).
+            b.set_search("", aria_label="搜索")
+            b.wait("document.querySelectorAll('.queue-list button').length === 2", desc="2 tasks visible")
+            b.js_click_button("选前 2 项")
+            b.js_click_button("批量预览本地计划 (2/20)")
+            b.wait_text("批量本地规划预览（2 条）")
+            assert self.sql("SELECT count(*) FROM message")[0][0] == 0
+            b.js_click_button("关闭预览")
+            b.eval(
+                """(() => {
+                  const btn = Array.from(document.querySelectorAll('.queue-list button'))
+                    .find((el) => el.innerText.includes('星云科技'));
+                  if (btn) btn.click();
+                })()"""
+            )
+            b.wait(
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('星云科技'))",
+                desc="星云科技 selected after batch preview",
+            )
+            return {
+                "unsaved_guard": True,
+                "failed_search_clears_editor": True,
+                "slow_response_race_safe": True,
+                "batch_preview_count": 2,
+                "screenshot": b.screenshot("03b-consistency-batch"),
+            }
+
+        self.record_case(
+            "R03-01",
+            "工作台未保存提醒、失败/慢响应隔离与批量预览",
+            workbench_consistency_and_batch_preview,
+        )
 
         def model_timeout_then_generate():
             assert self.model is not None
@@ -902,6 +1032,54 @@ class E2E:
             flow = self.sql("SELECT live FROM flow WHERE tenant_id = 3")
             assert flow and int(flow[0][0]) == 1, flow
 
+            # R02 / F1: Empty whitelist MUST block live approval before any delivery is queued!
+            b.hash("desk")
+            b.wait_text("海风贸易")
+            b.click_approve_checkbox()
+            b.js_click_button("批准并提交真实邮件")
+            b.wait_text("白名单")
+            assert self.sql("SELECT count(*) FROM delivery")[0][0] == 0
+
+            # Configure pilot allowlist (@example.com, daily_limit=20) on Workflow screen.
+            b.hash("workflow")
+            b.wait_text("真实邮件发送控制")
+            b.set_labeled("收件人白名单", "@example.com")
+            b.js_click_button("保存外发控制策略")
+            b.wait_text("企业外发策略已保存")
+
+            # P0-01: Even with non-empty allowlist, live approval MUST STILL be blocked
+            # until explicit single-tenant pilot authorization is granted!
+            b.hash("desk")
+            b.wait_text("海风贸易")
+            b.click_approve_checkbox()
+            b.js_click_button("批准并提交真实邮件")
+            b.wait_text("试点放行授权")
+            assert self.sql("SELECT count(*) FROM delivery")[0][0] == 0
+
+            # Grant explicit audited single-tenant pilot authorization via CLI.
+            auth_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ai_sales.cli",
+                    "pilot-authorize",
+                    "--tenant-id",
+                    "3",
+                    "--mode",
+                    "blind_review_approved",
+                    "--actor",
+                    "e2e-operator",
+                    "--reason",
+                    "浏览器 E2E 单租户试点授权",
+                ],
+                cwd=str(ROOT),
+                env=self.env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert '"approved": true' in auth_proc.stdout, auth_proc.stdout
+
             # Start then stop worker #1 before approval, proving the committed
             # approval is recovered by a fresh worker process.
             worker1 = self.spawn_worker("worker-1")
@@ -1002,12 +1180,16 @@ class E2E:
             b.js_click_button("标记已采纳")
             b.wait_text("反馈已记录")
             b.js_click_button("生成跟进计划")
-            b.wait_text("确认改期")
+            b.wait(
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('复查日期') && l.querySelector('input[type=\"date\"]')?.value)",
+                desc="review date input rendered",
+            )
             assert "将建议插入正文" not in b.text()
             due = b.value_of_labeled("复查日期")
             assert due
             shot = b.screenshot("feedback-review")
-            b.js_click_button("确认改期")
+            b.js_click_button("确认改期", exact=True)
             b.wait_text("已改至 " + due)
             assert self.sql("SELECT due FROM customer WHERE email='review@example.com'")[0][0] == due
             assert self.sql("SELECT count(*) FROM task WHERE state='pending'")[0][0] == 0

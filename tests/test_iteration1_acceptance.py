@@ -77,9 +77,28 @@ def db_exec(client: TestClient, sql: str, **params):
 
 
 def enable_live(client: TestClient, monkeypatch, tenant: int = 3, gap: int = 4):
+    from ai_sales.services.outbound import set_pilot_authorization
+
     monkeypatch.setenv("SALES_SMTP_TENANT", str(tenant))
     monkeypatch.setenv("SALES_SMTP_HOST", "smtp.example.invalid")
     monkeypatch.setenv("SALES_SMTP_FROM", "test@example.org")
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        set_pilot_authorization(
+            conn,
+            tenant_id=tenant,
+            approved=True,
+            mode="blind_review_approved",
+            reason="集成测试试点授权",
+            actor="test-operator",
+        )
+    pol = post(
+        client,
+        "/api/v1/outbound-policy",
+        daily_limit="20",
+        whitelist="@example.com\n@example.org",
+        whitelist_enforced="on",
+    )
+    assert pol.status_code == 200
     res = post(client, "/workflow", gap=gap, at_time="10:00", live="on")
     assert res.status_code == 302
 

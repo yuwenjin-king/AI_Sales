@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     unsubscribe_mailto: str = Field(default="")
     bounce_webhook_secret: str = Field(default="")
     outbound_emergency_stop: bool = Field(default=False)
-    outbound_default_daily_limit: int = Field(default=20, ge=0, le=10000)
+    outbound_default_daily_limit: int = Field(default=20, ge=0, le=20)
 
     @field_validator("demo", "cookie_secure", "openapi_enabled", "inline_worker", mode="before")
     @classmethod

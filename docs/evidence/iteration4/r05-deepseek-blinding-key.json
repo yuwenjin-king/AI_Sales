@@ -1,0 +1,7 @@
+{
+  "schema": "ai_sales_blinding_key_secret_v1",
+  "generated_at": "2026-12-21T14:15:28+00:00",
+  "mapping": {
+    "Candidate-A": "deepseek-v4.1-flash-1017"
+  }
+}

@@ -1,0 +1,856 @@
+{
+  "schema": "r07_sales_priority_trial_50_v1",
+  "generated_at": "2026-12-21T14:00:36+00:00",
+  "today": "2026-12-21",
+  "total_items": 50,
+  "bucket_counts": {
+    "priority": 16,
+    "normal": 26,
+    "hold": 8
+  },
+  "acceptance_target": "两名销售独立评审 50 条匿名待办，系统前 10 条中至少 8 条获得一致认可",
+  "human_review_status": "pending_human_sales_review",
+  "top_10_task_ids": [
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1007,
+    1011,
+    1008,
+    1009
+  ],
+  "items": [
+    {
+      "task_id": 1001,
+      "anonymized_account": "ANON-001",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #01：商机处于合同阶段，预计签约 2026-12-15",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「签约洽谈」阶段，预计签约日 2026-12-15 已超期 6 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先推进合同签约确认",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 1
+    },
+    {
+      "task_id": 1002,
+      "anonymized_account": "ANON-002",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #02：商机处于报价阶段，预计签约 2026-12-16",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，预计签约日 2026-12-16 已超期 5 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 2
+    },
+    {
+      "task_id": 1003,
+      "anonymized_account": "ANON-003",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #03：商机处于合同阶段，预计签约 2026-12-17",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「签约洽谈」阶段，预计签约日 2026-12-17 已超期 4 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先推进合同签约确认",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 3
+    },
+    {
+      "task_id": 1004,
+      "anonymized_account": "ANON-004",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #04：商机处于报价阶段，预计签约 2026-12-18",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，预计签约日 2026-12-18 已超期 3 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 4
+    },
+    {
+      "task_id": 1005,
+      "anonymized_account": "ANON-005",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #05：商机处于合同阶段，预计签约 2026-12-19",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「签约洽谈」阶段，预计签约日 2026-12-19 已超期 2 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先推进合同签约确认",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 5
+    },
+    {
+      "task_id": 1006,
+      "anonymized_account": "ANON-006",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #06：商机处于报价阶段，预计签约 2026-12-20",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，预计签约日 2026-12-20 已超期 1 天",
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 6
+    },
+    {
+      "task_id": 1007,
+      "anonymized_account": "ANON-007",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #07：报价临近预计签约日 2026-12-21，需确认采购人数",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，距预计签约日 2026-12-21 今天到期",
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 7
+    },
+    {
+      "task_id": 1011,
+      "anonymized_account": "ANON-011",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #11：报价临近预计签约日 2026-12-21，需确认采购人数",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，距预计签约日 2026-12-21 今天到期",
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 8
+    },
+    {
+      "task_id": 1008,
+      "anonymized_account": "ANON-008",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #08：报价临近预计签约日 2026-12-22，需确认采购人数",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，距预计签约日 2026-12-22 仅剩 1 天",
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 9
+    },
+    {
+      "task_id": 1009,
+      "anonymized_account": "ANON-009",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #09：报价临近预计签约日 2026-12-23，需确认采购人数",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，距预计签约日 2026-12-23 仅剩 2 天",
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 10
+    },
+    {
+      "task_id": 1010,
+      "anonymized_account": "ANON-010",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #10：报价临近预计签约日 2026-12-24，需确认采购人数",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "活跃商机处于「商务报价」阶段，距预计签约日 2026-12-24 仅剩 3 天",
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "优先核实报价并推进签约",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 11
+    },
+    {
+      "task_id": 1012,
+      "anonymized_account": "ANON-012",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #12：近 7 天反馈有兴趣（2026-12-21），已到期跟进",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "近 7 天客户反馈「有兴趣」（2026-12-21），当前已到期跟进",
+        "跟进日期 2026-12-19 已逾期 2 天",
+        "活跃商机处于「方案演示」阶段（预计签约 2027-01-04）"
+      ],
+      "recommended_action": "客户近期明确有兴趣，优先确认下一步演示或报价",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 12
+    },
+    {
+      "task_id": 1013,
+      "anonymized_account": "ANON-013",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #13：近 7 天反馈有兴趣（2026-12-20），已到期跟进",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "近 7 天客户反馈「有兴趣」（2026-12-20），当前已到期跟进",
+        "跟进日期 2026-12-19 已逾期 2 天",
+        "活跃商机处于「方案演示」阶段（预计签约 2027-01-04）"
+      ],
+      "recommended_action": "客户近期明确有兴趣，优先确认下一步演示或报价",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 13
+    },
+    {
+      "task_id": 1014,
+      "anonymized_account": "ANON-014",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #14：近 7 天反馈有兴趣（2026-12-19），已到期跟进",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "近 7 天客户反馈「有兴趣」（2026-12-19），当前已到期跟进",
+        "跟进日期 2026-12-19 已逾期 2 天",
+        "活跃商机处于「方案演示」阶段（预计签约 2027-01-04）"
+      ],
+      "recommended_action": "客户近期明确有兴趣，优先确认下一步演示或报价",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 14
+    },
+    {
+      "task_id": 1015,
+      "anonymized_account": "ANON-015",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #15：近 7 天反馈有兴趣（2026-12-18），已到期跟进",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "近 7 天客户反馈「有兴趣」（2026-12-18），当前已到期跟进",
+        "跟进日期 2026-12-19 已逾期 2 天",
+        "活跃商机处于「方案演示」阶段（预计签约 2027-01-04）"
+      ],
+      "recommended_action": "客户近期明确有兴趣，优先确认下一步演示或报价",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 15
+    },
+    {
+      "task_id": 1016,
+      "anonymized_account": "ANON-016",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #16：近 7 天反馈有兴趣（2026-12-17），已到期跟进",
+      "system_bucket": "priority",
+      "system_reasons": [
+        "近 7 天客户反馈「有兴趣」（2026-12-17），当前已到期跟进",
+        "跟进日期 2026-12-19 已逾期 2 天",
+        "活跃商机处于「方案演示」阶段（预计签约 2027-01-04）"
+      ],
+      "recommended_action": "客户近期明确有兴趣，优先确认下一步演示或报价",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 16
+    },
+    {
+      "task_id": 1029,
+      "anonymized_account": "ANON-029",
+      "due": "2026-12-07",
+      "summary": "匿名客户 #29：常规演示/试用回访，跟进日期 2026-12-07",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-07 已逾期 14 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 17
+    },
+    {
+      "task_id": 1030,
+      "anonymized_account": "ANON-030",
+      "due": "2026-12-08",
+      "summary": "匿名客户 #30：常规演示/试用回访，跟进日期 2026-12-08",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-08 已逾期 13 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 18
+    },
+    {
+      "task_id": 1031,
+      "anonymized_account": "ANON-031",
+      "due": "2026-12-09",
+      "summary": "匿名客户 #31：常规演示/试用回访，跟进日期 2026-12-09",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-09 已逾期 12 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 19
+    },
+    {
+      "task_id": 1017,
+      "anonymized_account": "ANON-017",
+      "due": "2026-12-10",
+      "summary": "匿名客户 #17：常规演示/试用回访，跟进日期 2026-12-10",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-10 已逾期 11 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 20
+    },
+    {
+      "task_id": 1032,
+      "anonymized_account": "ANON-032",
+      "due": "2026-12-10",
+      "summary": "匿名客户 #32：常规演示/试用回访，跟进日期 2026-12-10",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-10 已逾期 11 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 21
+    },
+    {
+      "task_id": 1018,
+      "anonymized_account": "ANON-018",
+      "due": "2026-12-11",
+      "summary": "匿名客户 #18：常规演示/试用回访，跟进日期 2026-12-11",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-11 已逾期 10 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 22
+    },
+    {
+      "task_id": 1033,
+      "anonymized_account": "ANON-033",
+      "due": "2026-12-11",
+      "summary": "匿名客户 #33：常规演示/试用回访，跟进日期 2026-12-11",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-11 已逾期 10 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 23
+    },
+    {
+      "task_id": 1019,
+      "anonymized_account": "ANON-019",
+      "due": "2026-12-12",
+      "summary": "匿名客户 #19：常规演示/试用回访，跟进日期 2026-12-12",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-12 已逾期 9 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 24
+    },
+    {
+      "task_id": 1034,
+      "anonymized_account": "ANON-034",
+      "due": "2026-12-12",
+      "summary": "匿名客户 #34：常规演示/试用回访，跟进日期 2026-12-12",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-12 已逾期 9 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 25
+    },
+    {
+      "task_id": 1020,
+      "anonymized_account": "ANON-020",
+      "due": "2026-12-13",
+      "summary": "匿名客户 #20：常规演示/试用回访，跟进日期 2026-12-13",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-13 已逾期 8 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 26
+    },
+    {
+      "task_id": 1035,
+      "anonymized_account": "ANON-035",
+      "due": "2026-12-13",
+      "summary": "匿名客户 #35：常规演示/试用回访，跟进日期 2026-12-13",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-13 已逾期 8 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 27
+    },
+    {
+      "task_id": 1021,
+      "anonymized_account": "ANON-021",
+      "due": "2026-12-14",
+      "summary": "匿名客户 #21：常规演示/试用回访，跟进日期 2026-12-14",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-14 已逾期 7 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 28
+    },
+    {
+      "task_id": 1036,
+      "anonymized_account": "ANON-036",
+      "due": "2026-12-14",
+      "summary": "匿名客户 #36：常规演示/试用回访，跟进日期 2026-12-14",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-14 已逾期 7 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 29
+    },
+    {
+      "task_id": 1022,
+      "anonymized_account": "ANON-022",
+      "due": "2026-12-15",
+      "summary": "匿名客户 #22：常规演示/试用回访，跟进日期 2026-12-15",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-15 已逾期 6 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 30
+    },
+    {
+      "task_id": 1037,
+      "anonymized_account": "ANON-037",
+      "due": "2026-12-15",
+      "summary": "匿名客户 #37：常规演示/试用回访，跟进日期 2026-12-15",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-15 已逾期 6 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 31
+    },
+    {
+      "task_id": 1023,
+      "anonymized_account": "ANON-023",
+      "due": "2026-12-16",
+      "summary": "匿名客户 #23：常规演示/试用回访，跟进日期 2026-12-16",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-16 已逾期 5 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 32
+    },
+    {
+      "task_id": 1038,
+      "anonymized_account": "ANON-038",
+      "due": "2026-12-16",
+      "summary": "匿名客户 #38：常规演示/试用回访，跟进日期 2026-12-16",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-16 已逾期 5 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 33
+    },
+    {
+      "task_id": 1024,
+      "anonymized_account": "ANON-024",
+      "due": "2026-12-17",
+      "summary": "匿名客户 #24：常规演示/试用回访，跟进日期 2026-12-17",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-17 已逾期 4 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 34
+    },
+    {
+      "task_id": 1039,
+      "anonymized_account": "ANON-039",
+      "due": "2026-12-17",
+      "summary": "匿名客户 #39：常规演示/试用回访，跟进日期 2026-12-17",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-17 已逾期 4 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 35
+    },
+    {
+      "task_id": 1025,
+      "anonymized_account": "ANON-025",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #25：常规演示/试用回访，跟进日期 2026-12-18",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 36
+    },
+    {
+      "task_id": 1040,
+      "anonymized_account": "ANON-040",
+      "due": "2026-12-18",
+      "summary": "匿名客户 #40：常规演示/试用回访，跟进日期 2026-12-18",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-18 已逾期 3 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 37
+    },
+    {
+      "task_id": 1026,
+      "anonymized_account": "ANON-026",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #26：常规演示/试用回访，跟进日期 2026-12-19",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-19 已逾期 2 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 38
+    },
+    {
+      "task_id": 1041,
+      "anonymized_account": "ANON-041",
+      "due": "2026-12-19",
+      "summary": "匿名客户 #41：常规演示/试用回访，跟进日期 2026-12-19",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-19 已逾期 2 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 39
+    },
+    {
+      "task_id": 1027,
+      "anonymized_account": "ANON-027",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #27：常规演示/试用回访，跟进日期 2026-12-20",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-20 已逾期 1 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 40
+    },
+    {
+      "task_id": 1042,
+      "anonymized_account": "ANON-042",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #42：常规演示/试用回访，跟进日期 2026-12-20",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "跟进日期 2026-12-20 已逾期 1 天"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 41
+    },
+    {
+      "task_id": 1028,
+      "anonymized_account": "ANON-028",
+      "due": "2026-12-21",
+      "summary": "匿名客户 #28：常规演示/试用回访，跟进日期 2026-12-21",
+      "system_bucket": "normal",
+      "system_reasons": [
+        "今日到期跟进（2026-12-21）"
+      ],
+      "recommended_action": "审阅草稿并按计划推进",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 42
+    },
+    {
+      "task_id": 1043,
+      "anonymized_account": "ANON-043",
+      "due": "2026-12-17",
+      "summary": "匿名客户 #43：上一封邮件投递状态 unknown，待向服务商核对",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "存在投递状态未知（unknown）的邮件，核实前严禁重复发送。",
+        "原跟进日期 2026-12-17 已逾期 4 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "前往发件箱向邮件服务商核对投递结果",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 43
+    },
+    {
+      "task_id": 1044,
+      "anonymized_account": "ANON-044",
+      "due": "2026-12-17",
+      "summary": "匿名客户 #44：上一封邮件投递状态 unknown，待向服务商核对",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "存在投递状态未知（unknown）的邮件，核实前严禁重复发送。",
+        "原跟进日期 2026-12-17 已逾期 4 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "前往发件箱向邮件服务商核对投递结果",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 44
+    },
+    {
+      "task_id": 1045,
+      "anonymized_account": "ANON-045",
+      "due": "2026-12-17",
+      "summary": "匿名客户 #45：上一封邮件投递状态 unknown，待向服务商核对",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "存在投递状态未知（unknown）的邮件，核实前严禁重复发送。",
+        "原跟进日期 2026-12-17 已逾期 4 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "前往发件箱向邮件服务商核对投递结果",
+      "review_on": null,
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 45
+    },
+    {
+      "task_id": 1046,
+      "anonymized_account": "ANON-046",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #46：客户反馈需要时间考虑，建议 2026-12-28 复查",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "客户反馈「需要时间考虑」，复查日期 2026-12-28 尚未到达。",
+        "原跟进日期 2026-12-20 已逾期 1 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "暂缓外联，建议延后至 2026-12-28 复查",
+      "review_on": "2026-12-28",
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 46
+    },
+    {
+      "task_id": 1047,
+      "anonymized_account": "ANON-047",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #47：客户反馈需要时间考虑，建议 2026-12-28 复查",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "客户反馈「需要时间考虑」，复查日期 2026-12-28 尚未到达。",
+        "原跟进日期 2026-12-20 已逾期 1 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "暂缓外联，建议延后至 2026-12-28 复查",
+      "review_on": "2026-12-28",
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 47
+    },
+    {
+      "task_id": 1048,
+      "anonymized_account": "ANON-048",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #48：客户反馈需要时间考虑，建议 2026-12-28 复查",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "客户反馈「需要时间考虑」，复查日期 2026-12-28 尚未到达。",
+        "原跟进日期 2026-12-20 已逾期 1 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "暂缓外联，建议延后至 2026-12-28 复查",
+      "review_on": "2026-12-28",
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 48
+    },
+    {
+      "task_id": 1049,
+      "anonymized_account": "ANON-049",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #49：客户反馈需要时间考虑，建议 2026-12-28 复查",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "客户反馈「需要时间考虑」，复查日期 2026-12-28 尚未到达。",
+        "原跟进日期 2026-12-20 已逾期 1 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "暂缓外联，建议延后至 2026-12-28 复查",
+      "review_on": "2026-12-28",
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 49
+    },
+    {
+      "task_id": 1050,
+      "anonymized_account": "ANON-050",
+      "due": "2026-12-20",
+      "summary": "匿名客户 #50：客户反馈需要时间考虑，建议 2026-12-28 复查",
+      "system_bucket": "hold",
+      "system_reasons": [
+        "客户反馈「需要时间考虑」，复查日期 2026-12-28 尚未到达。",
+        "原跟进日期 2026-12-20 已逾期 1 天（当前处于暂缓状态）"
+      ],
+      "recommended_action": "暂缓外联，建议延后至 2026-12-28 复查",
+      "review_on": "2026-12-28",
+      "sales_reviewer_1_top10_agree": null,
+      "sales_reviewer_2_top10_agree": null,
+      "reviewer_notes": "",
+      "system_rank": 50
+    }
+  ]
+}

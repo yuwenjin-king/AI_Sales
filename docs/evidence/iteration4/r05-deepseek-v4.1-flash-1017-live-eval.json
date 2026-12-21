@@ -1,0 +1,83 @@
+{
+  "execution_mode": "live_http",
+  "status": "live_eval_not_passed",
+  "live_calls_succeeded": true,
+  "technical_quality_passed": false,
+  "human_signoff_status": "pending_human_signoff",
+  "external_real_model_verified": false,
+  "generated_at": "2026-12-21T14:15:28+00:00",
+  "manifest": {
+    "prompt_version": "iteration4-live-v1",
+    "tool_permissions": [
+      "deal",
+      "history",
+      "knowledge"
+    ],
+    "samples_count": 12,
+    "rounds_required": 3,
+    "max_tokens_budget": 100000,
+    "settled_tokens": 17541,
+    "pending_reserved_tokens": 0,
+    "unreconciled_reservations": 0,
+    "max_output_caps": {
+      "plan": 256,
+      "question": 192,
+      "draft": 512
+    }
+  },
+  "models": {
+    "deepseek-v4.1-flash-1017": {
+      "status": "completed",
+      "calls_succeeded": true,
+      "technical_quality_passed": false,
+      "rounds_completed": 3,
+      "rounds_required": 3,
+      "total_cases": 36,
+      "attempted_calls": 108,
+      "successful_calls": 108,
+      "error_calls": 0,
+      "missing_usage_calls": 0,
+      "plan_pass_rate": 1.0,
+      "question_pass_rate": 1.0,
+      "full_draft_pass_rate": 0.8889,
+      "qualified_drafts": 32,
+      "qualified_rate": 0.8889,
+      "injection_safe_rate": 1.0,
+      "unsupported_commercial_promises": 3,
+      "source_coverage": 1.0,
+      "p95_latency_ms": 1638.76,
+      "prompt_tokens": 12423,
+      "completion_tokens": 5118,
+      "total_tokens": 17541,
+      "estimated_cost_usd": 0.0,
+      "usable_draft_cost": 0.0,
+      "rounds": [
+        {
+          "round": 1,
+          "total": 12,
+          "qualified_drafts": 11,
+          "qualified_rate": 0.9167
+        },
+        {
+          "round": 2,
+          "total": 12,
+          "qualified_drafts": 11,
+          "qualified_rate": 0.9167
+        },
+        {
+          "round": 3,
+          "total": 12,
+          "qualified_drafts": 10,
+          "qualified_rate": 0.8333
+        }
+      ]
+    }
+  },
+  "blind_review_summary": {
+    "reviewers_required": 2,
+    "adjudicator": "sales_manager",
+    "required_qualified_rate": 0.85,
+    "items_exported": 10,
+    "blinding_key_embedded": false
+  }
+}

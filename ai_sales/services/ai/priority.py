@@ -1,27 +1,34 @@
-"""Deterministic, read-only sales priority queue ranking (T03).
+"""Deterministic, read-only, DB-first sales priority queue ranking (T03 / R06).
 
-Strictly local rule-based prioritization grounded in CRM facts:
-- Never calls external LLMs per customer.
-- Never fabricates win-rate or churn probability percentages.
-- Filters strictly by ``tenant_id`` and ``owner`` (or authorized team scope) in DB.
-- Uses T02 canonical contact eligibility before ranking.
+Fixes F7:
+- Filters by ``tenant_id`` and ``owner`` (or authorized team scope) in SQL first.
+- Classifies eligibility/priority buckets, aggregates counts, sorts
+  deterministically, and paginates (``LIMIT``/``OFFSET``) directly in SQL
+  WITHOUT loading all pending email bodies into memory.
+- Hydrates full details (reasons, memories, portrait, citations) ONLY for the
+  ``<= page_size`` task IDs on the requested page.
+- Exposes shared SQL expressions so Manager Cockpit (T08 / R06) reconciles
+  100% identically against per-rep sales queues.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, literal, or_, select
 from sqlalchemy.engine import Connection
 
-from ai_sales.core.time import today_iso
+from ai_sales.core.time import day_bounds_utc, today_iso
 from ai_sales.db.tables import (
+    agent_feedback,
     article,
     assignment,
     citation,
     client_memory,
     customer,
+    deal,
+    delivery,
     insight,
     portrait,
     task,
@@ -33,6 +40,7 @@ from ai_sales.services.ai.eligibility import (
     HOLD,
     evaluate_customers_eligibility,
 )
+from ai_sales.services.ai.followup import REPLIES, REVIEW_DAYS
 from ai_sales.services.common import STAGES
 
 # Hold bucket display ordering: unknown deliveries require immediate verification first.
@@ -199,6 +207,194 @@ def classify_priority_item(
     }
 
 
+def priority_sql_expressions(tz_name: str | None, today: str) -> dict[str, Any]:
+    """Build correlated SQLAlchemy Core expressions for DB-side bucket classification and ordering.
+
+    Shared by both ``build_priority_queue`` and Manager Cockpit (``dashboard``) so
+    counts and ordering reconcile identically without loading rows into Python.
+    """
+    today_dt = date.fromisoformat(today)
+    soon_cutoff = (today_dt + timedelta(days=3)).isoformat()
+    interested_cutoff = (today_dt - timedelta(days=7)).isoformat()
+    start_utc, end_utc = day_bounds_utc(today, tz_name)
+
+    is_unsub = exists(
+        select(literal(1)).where(
+            unsubscribe.c.tenant_id == customer.c.tenant_id,
+            func.lower(unsubscribe.c.email) == func.lower(customer.c.email),
+        )
+    )
+    latest_deal_stage = (
+        select(deal.c.stage)
+        .where(deal.c.tenant_id == customer.c.tenant_id, deal.c.customer_id == customer.c.id)
+        .order_by(deal.c.id.desc())
+        .limit(1)
+        .correlate(customer)
+        .scalar_subquery()
+    )
+    latest_deal_expected = (
+        select(deal.c.expected)
+        .where(deal.c.tenant_id == customer.c.tenant_id, deal.c.customer_id == customer.c.id)
+        .order_by(deal.c.id.desc())
+        .limit(1)
+        .correlate(customer)
+        .scalar_subquery()
+    )
+
+    t_sub = task.alias("t_elig")
+    d_sub = delivery.alias("d_elig")
+    has_unknown_deliv = exists(
+        select(literal(1))
+        .select_from(t_sub.join(d_sub, d_sub.c.task_id == t_sub.c.id))
+        .where(
+            t_sub.c.tenant_id == customer.c.tenant_id,
+            t_sub.c.customer_id == customer.c.id,
+            d_sub.c.status == "unknown",
+        )
+    )
+    has_inflight_deliv = exists(
+        select(literal(1))
+        .select_from(t_sub.join(d_sub, d_sub.c.task_id == t_sub.c.id))
+        .where(
+            t_sub.c.tenant_id == customer.c.tenant_id,
+            t_sub.c.customer_id == customer.c.id,
+            d_sub.c.status.in_(["queued", "sending"]),
+        )
+    )
+    has_sent_today = exists(
+        select(literal(1))
+        .select_from(t_sub.join(d_sub, d_sub.c.task_id == t_sub.c.id))
+        .where(
+            t_sub.c.tenant_id == customer.c.tenant_id,
+            t_sub.c.customer_id == customer.c.id,
+            d_sub.c.status == "accepted",
+            d_sub.c.updated >= start_utc,
+            d_sub.c.updated < end_utc,
+        )
+    )
+
+    af_sub = agent_feedback.alias("af_elig")
+    latest_fb_type = (
+        select(af_sub.c.feedback_type)
+        .where(
+            af_sub.c.tenant_id == customer.c.tenant_id,
+            af_sub.c.customer_id == customer.c.id,
+            af_sub.c.feedback_type.in_(tuple(REPLIES)),
+        )
+        .order_by(af_sub.c.id.desc())
+        .limit(1)
+        .correlate(customer)
+        .scalar_subquery()
+    )
+    latest_fb_recorded_on = (
+        select(af_sub.c.recorded_on)
+        .where(
+            af_sub.c.tenant_id == customer.c.tenant_id,
+            af_sub.c.customer_id == customer.c.id,
+            af_sub.c.feedback_type.in_(tuple(REPLIES)),
+        )
+        .order_by(af_sub.c.id.desc())
+        .limit(1)
+        .correlate(customer)
+        .scalar_subquery()
+    )
+    latest_fb_review_on = (
+        select(af_sub.c.review_on)
+        .where(
+            af_sub.c.tenant_id == customer.c.tenant_id,
+            af_sub.c.customer_id == customer.c.id,
+            af_sub.c.feedback_type.in_(tuple(REPLIES)),
+        )
+        .order_by(af_sub.c.id.desc())
+        .limit(1)
+        .correlate(customer)
+        .scalar_subquery()
+    )
+
+    is_excluded = or_(
+        customer.c.blocked == 1,
+        is_unsub,
+        func.coalesce(latest_deal_stage, 0) >= 4,
+    )
+    is_feedback_wait = and_(
+        latest_fb_type.in_(tuple(REVIEW_DAYS)),
+        latest_fb_review_on.is_not(None),
+        latest_fb_review_on > today,
+    )
+    is_hold = or_(has_unknown_deliv, has_inflight_deliv, has_sent_today, is_feedback_wait)
+    is_tier1 = and_(
+        latest_deal_stage.in_((2, 3)),
+        latest_deal_expected.is_not(None),
+        latest_deal_expected <= soon_cutoff,
+    )
+    is_tier2 = and_(
+        latest_fb_type == "interested",
+        latest_fb_recorded_on.is_not(None),
+        latest_fb_recorded_on >= interested_cutoff,
+        latest_fb_recorded_on <= today,
+        customer.c.due.is_not(None),
+        customer.c.due <= today,
+    )
+
+    bucket_expr = case(
+        (is_excluded, "excluded"),
+        (is_hold, "hold"),
+        (or_(is_tier1, is_tier2), "priority"),
+        else_="normal",
+    )
+    bucket_rank = case(
+        (bucket_expr == "priority", 0),
+        (bucket_expr == "normal", 1),
+        (bucket_expr == "hold", 2),
+        else_=3,
+    )
+    tier_rank = case(
+        (and_(~is_excluded, ~is_hold, is_tier1), 1),
+        (and_(~is_excluded, ~is_hold, is_tier2), 2),
+        (bucket_expr == "normal", 3),
+        else_=9,
+    )
+    hold_rank = case(
+        (has_unknown_deliv, 0),
+        (has_inflight_deliv, 1),
+        (has_sent_today, 2),
+        (is_feedback_wait, 3),
+        else_=9,
+    )
+    expected_sort = case(
+        (and_(~is_excluded, ~is_hold, is_tier1), func.coalesce(latest_deal_expected, "9999-12-31")),
+        else_="9999-12-31",
+    )
+    review_sort = case(
+        (
+            and_(~is_excluded, ~has_unknown_deliv, ~has_inflight_deliv, ~has_sent_today, is_feedback_wait),
+            func.coalesce(latest_fb_review_on, "9999-12-31"),
+        ),
+        else_="9999-12-31",
+    )
+    due_sort = func.coalesce(customer.c.due, "9999-12-31")
+
+    return {
+        "is_unsub": is_unsub,
+        "is_excluded": is_excluded,
+        "is_feedback_wait": is_feedback_wait,
+        "is_hold": is_hold,
+        "has_unknown_deliv": has_unknown_deliv,
+        "has_inflight_deliv": has_inflight_deliv,
+        "has_sent_today": has_sent_today,
+        "latest_deal_stage": latest_deal_stage,
+        "latest_fb_type": latest_fb_type,
+        "latest_fb_review_on": latest_fb_review_on,
+        "bucket_expr": bucket_expr,
+        "bucket_rank": bucket_rank,
+        "tier_rank": tier_rank,
+        "hold_rank": hold_rank,
+        "expected_sort": expected_sort,
+        "review_sort": review_sort,
+        "due_sort": due_sort,
+    }
+
+
 def _search_condition(q: str):
     term = q.strip()[:100]
     if not term:
@@ -227,31 +423,45 @@ def count_deferred_customers(
     tz_name: str | None = None,
     today: str | None = None,
     limit: int = 50,
+    include_list: bool = True,
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Count and list confirmed deferred customers (due > today, no pending task, active review_on > today).
+    """Pure-SQL count and bounded preview of confirmed deferred customers awaiting review.
 
-    Strictly read-only; never creates tasks or drafts.
+    Strictly read-only; never loads all customers into Python and never creates tasks.
     """
     day_str = today or today_iso(tz_name)
+    # Drive the query from indexed agent_feedback(tenant_id, review_on, customer_id) so
+    # 50k-customer tenants touch only the small subset of customers with active review_on > today.
+    review_candidate_cids = (
+        select(agent_feedback.c.customer_id)
+        .where(
+            agent_feedback.c.tenant_id == tenant_id,
+            agent_feedback.c.customer_id.is_not(None),
+            agent_feedback.c.feedback_type.in_(tuple(REVIEW_DAYS)),
+            agent_feedback.c.review_on.is_not(None),
+            agent_feedback.c.review_on > day_str,
+        )
+        .distinct()
+    )
+    exprs = priority_sql_expressions(tz_name, day_str)
     pending_exists = exists(
-        select(task.c.id).where(
+        select(literal(1)).where(
             task.c.tenant_id == customer.c.tenant_id,
             task.c.customer_id == customer.c.id,
             task.c.state == "pending",
         )
     )
-    unsub_exists = exists(
-        select(unsubscribe.c.id).where(
-            unsubscribe.c.tenant_id == customer.c.tenant_id,
-            func.lower(unsubscribe.c.email) == func.lower(customer.c.email),
-        )
-    )
     filters = [
         customer.c.tenant_id == tenant_id,
+        customer.c.id.in_(review_candidate_cids),
         customer.c.blocked == 0,
         customer.c.due > day_str,
         ~pending_exists,
-        ~unsub_exists,
+        ~exprs["is_excluded"],
+        ~exprs["has_unknown_deliv"],
+        ~exprs["has_inflight_deliv"],
+        ~exprs["has_sent_today"],
+        exprs["is_feedback_wait"],
     ]
     if owner is not None:
         filters.append(customer.c.owner == owner)
@@ -260,47 +470,41 @@ def count_deferred_customers(
             return 0, []
         filters.append(customer.c.owner.in_(owners))
 
-    candidates = (
+    total = int(
+        conn.execute(select(func.count()).select_from(customer).where(*filters)).scalar() or 0
+    )
+    if not include_list or total == 0 or limit <= 0:
+        return total, []
+
+    rows = (
         conn.execute(
             select(
                 customer.c.id,
                 customer.c.company,
                 customer.c.contact,
-                customer.c.email,
-                customer.c.owner,
                 customer.c.due,
-                customer.c.blocked,
+                exprs["latest_fb_review_on"].label("review_on"),
+                exprs["latest_fb_type"].label("reply_type"),
             )
             .where(*filters)
             .order_by(customer.c.due.asc(), customer.c.id.asc())
+            .limit(limit)
         )
         .mappings()
         .all()
     )
-    if not candidates:
-        return 0, []
-
-    rows = [dict(r) for r in candidates]
-    eligibilities, _deals, replies = evaluate_customers_eligibility(
-        conn, tenant_id, rows, tz_name, today=day_str
-    )
-    deferred: list[dict[str, Any]] = []
-    for row in rows:
-        cid = int(row["id"])
-        elig = eligibilities.get(cid)
-        rep = replies.get(cid)
-        if elig and elig["code"] == "feedback_wait" and rep and rep.get("review_on"):
-            deferred.append(
-                {
-                    "customer_id": cid,
-                    "company": row["company"],
-                    "contact": row["contact"],
-                    "due": row["due"],
-                    "review_on": rep["review_on"],
-                    "reply_label": rep["label"],
-                }
-            )
-    return len(deferred), deferred[:limit]
+    deferred = [
+        {
+            "customer_id": int(r["id"]),
+            "company": r["company"],
+            "contact": r["contact"],
+            "due": r["due"],
+            "review_on": r["review_on"],
+            "reply_label": REPLIES.get(str(r["reply_type"] or ""), ""),
+        }
+        for r in rows
+    ]
+    return total, deferred
 
 
 def build_priority_queue(
@@ -314,39 +518,122 @@ def build_priority_queue(
     page: int = 1,
     page_size: int = 50,
     today: str | None = None,
+    include_body: bool = True,
 ) -> dict[str, Any]:
-    """Build deterministic, DB-scoped, read-only priority queue for a sales owner."""
+    """Build deterministic, DB-filtered, DB-sorted, DB-paginated priority queue (R06 / F7)."""
     day_str = today or today_iso(tz_name)
+    exprs = priority_sql_expressions(tz_name, day_str)
+
     filters = [
+        task.c.tenant_id == tenant_id,
+        task.c.state == "pending",
         customer.c.tenant_id == tenant_id,
         customer.c.owner == owner,
-        task.c.state == "pending",
     ]
     search = _search_condition(q)
     if search is not None:
         filters.append(search)
 
-    rows = (
+    join_base = task.join(
+        customer,
+        and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+    )
+
+    # 1. Pure SQL aggregate counts across buckets (never fetches email bodies)
+    bucket_col = exprs["bucket_expr"].label("bucket")
+    count_rows = (
         conn.execute(
-            select(
-                task.c.id.label("task_id"),
-                task.c.version,
-                task.c.subject,
-                task.c.body,
-                customer.c.id.label("customer_id"),
-                customer.c.company,
-                customer.c.contact,
-                customer.c.email,
-                customer.c.due,
-                customer.c.note,
-                customer.c.blocked,
-                assignment.c.agent_name,
-                insight.c.source,
-                insight.c.recommendation,
-                article.c.title.label("citation"),
-                article.c.source.label("citation_source"),
-                article.c.updated_at.label("citation_updated_at"),
+            select(bucket_col, func.count().label("cnt"))
+            .select_from(join_base)
+            .where(*filters)
+            .group_by(exprs["bucket_expr"])
+        )
+        .mappings()
+        .all()
+    )
+    bucket_counts = {"priority": 0, "normal": 0, "hold": 0, "excluded": 0}
+    for cr in count_rows:
+        key = str(cr["bucket"])
+        if key in bucket_counts:
+            bucket_counts[key] = int(cr["cnt"])
+
+    deferred_count, deferred_customers = count_deferred_customers(
+        conn, tenant_id, owner=owner, tz_name=tz_name, today=day_str, limit=50
+    )
+
+    # 2. Pure SQL deterministic ordering & LIMIT/OFFSET pagination over task IDs ONLY
+    page_filters = list(filters)
+    if bucket in ("priority", "normal", "hold"):
+        page_filters.append(exprs["bucket_expr"] == bucket)
+        total_selected = bucket_counts[bucket]
+    else:
+        page_filters.append(exprs["bucket_expr"] != "excluded")
+        total_selected = bucket_counts["priority"] + bucket_counts["normal"] + bucket_counts["hold"]
+
+    offset = (page - 1) * page_size
+    page_task_ids = [
+        int(tid)
+        for tid in conn.execute(
+            select(task.c.id)
+            .select_from(join_base)
+            .where(*page_filters)
+            .order_by(
+                exprs["bucket_rank"].asc(),
+                exprs["tier_rank"].asc(),
+                exprs["hold_rank"].asc(),
+                exprs["expected_sort"].asc(),
+                exprs["review_sort"].asc(),
+                exprs["due_sort"].asc(),
+                task.c.id.asc(),
             )
+            .limit(page_size)
+            .offset(offset)
+        ).scalars()
+    ]
+
+    if not page_task_ids:
+        return {
+            "today": day_str,
+            "timezone": tz_name or "Asia/Shanghai",
+            "bucket": bucket,
+            "counts": {
+                "priority": bucket_counts["priority"],
+                "normal": bucket_counts["normal"],
+                "hold": bucket_counts["hold"],
+                "total": bucket_counts["priority"] + bucket_counts["normal"] + bucket_counts["hold"],
+                "excluded": bucket_counts["excluded"],
+                "deferred_review": deferred_count,
+            },
+            "items": [],
+            "total_selected": total_selected,
+            "deferred_customers": deferred_customers,
+        }
+
+    # 3. Hydrate full task details ONLY for the <= page_size IDs on this page
+    select_cols: list[Any] = [
+        task.c.id.label("task_id"),
+        task.c.version,
+        task.c.subject,
+        customer.c.id.label("customer_id"),
+        customer.c.company,
+        customer.c.contact,
+        customer.c.email,
+        customer.c.due,
+        customer.c.note,
+        customer.c.blocked,
+        assignment.c.agent_name,
+        insight.c.source,
+        insight.c.recommendation,
+        article.c.title.label("citation"),
+        article.c.source.label("citation_source"),
+        article.c.updated_at.label("citation_updated_at"),
+    ]
+    if include_body:
+        select_cols.append(task.c.body)
+
+    hydrated_rows = (
+        conn.execute(
+            select(*select_cols)
             .select_from(
                 task.join(
                     customer,
@@ -360,27 +647,27 @@ def build_priority_queue(
                     and_(article.c.id == citation.c.article_id, article.c.tenant_id == task.c.tenant_id),
                 )
             )
-            .where(*filters)
-            .order_by(task.c.id.asc())
+            .where(task.c.tenant_id == tenant_id, task.c.id.in_(page_task_ids))
         )
         .mappings()
         .all()
     )
+    by_tid = {int(r["task_id"]): dict(r) for r in hydrated_rows}
+    ordered_rows = [by_tid[tid] for tid in page_task_ids if tid in by_tid]
 
-    task_rows = [dict(r) for r in rows]
     customer_stubs = [
         {
             "id": int(r["customer_id"]),
             "email": r["email"],
             "blocked": r["blocked"],
         }
-        for r in task_rows
+        for r in ordered_rows
     ]
     eligibilities, latest_deals, latest_replies = evaluate_customers_eligibility(
         conn, tenant_id, customer_stubs, tz_name, today=day_str
     )
 
-    cids = sorted({int(r["customer_id"]) for r in task_rows})
+    cids = sorted({int(r["customer_id"]) for r in ordered_rows})
     pending_memories_by_cid: dict[int, list[str]] = {}
     obstacles_by_cid: dict[int, str] = {}
     if cids:
@@ -414,10 +701,8 @@ def build_priority_queue(
             if p["obstacle"]:
                 obstacles_by_cid[int(p["customer_id"])] = str(p["obstacle"])
 
-    buckets: dict[str, list[dict[str, Any]]] = {"priority": [], "normal": [], "hold": []}
-    excluded_count = 0
-
-    for row in task_rows:
+    page_items: list[dict[str, Any]] = []
+    for row in ordered_rows:
         cid = int(row["customer_id"])
         tid = int(row["task_id"])
         elig = eligibilities[cid]
@@ -434,9 +719,8 @@ def build_priority_queue(
             obstacle=obstacles_by_cid.get(cid, ""),
         )
         if classified is None:
-            excluded_count += 1
             continue
-        item = {
+        item: dict[str, Any] = {
             "id": tid,
             "task_id": tid,
             "cid": cid,
@@ -448,7 +732,6 @@ def build_priority_queue(
             "due": row["due"],
             "note": row["note"],
             "subject": row["subject"],
-            "body": row["body"],
             "agent_name": row["agent_name"],
             "source": row["source"],
             "recommendation": row["recommendation"],
@@ -474,38 +757,21 @@ def build_priority_queue(
                 else None
             ),
             "reply": reply,
-            "_sort_key": classified["_sort_key"],
         }
-        buckets[classified["bucket"]].append(item)
-
-    for key in ("priority", "normal", "hold"):
-        buckets[key].sort(key=lambda x: x["_sort_key"])
-        for x in buckets[key]:
-            x.pop("_sort_key", None)
-
-    deferred_count, deferred_customers = count_deferred_customers(
-        conn, tenant_id, owner=owner, tz_name=tz_name, today=day_str
-    )
-
-    if bucket in ("priority", "normal", "hold"):
-        selected = buckets[bucket]
-    else:
-        selected = [*buckets["priority"], *buckets["normal"], *buckets["hold"]]
-
-    total_selected = len(selected)
-    offset = (page - 1) * page_size
-    page_items = selected[offset : offset + page_size]
+        if include_body:
+            item["body"] = row["body"]
+        page_items.append(item)
 
     return {
         "today": day_str,
         "timezone": tz_name or "Asia/Shanghai",
         "bucket": bucket,
         "counts": {
-            "priority": len(buckets["priority"]),
-            "normal": len(buckets["normal"]),
-            "hold": len(buckets["hold"]),
-            "total": len(buckets["priority"]) + len(buckets["normal"]) + len(buckets["hold"]),
-            "excluded": excluded_count,
+            "priority": bucket_counts["priority"],
+            "normal": bucket_counts["normal"],
+            "hold": bucket_counts["hold"],
+            "total": bucket_counts["priority"] + bucket_counts["normal"] + bucket_counts["hold"],
+            "excluded": bucket_counts["excluded"],
             "deferred_review": deferred_count,
         },
         "items": page_items,

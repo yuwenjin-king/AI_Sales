@@ -40,6 +40,7 @@ from ai_sales.core.time import (
 )
 from ai_sales.db import upsert
 from ai_sales.db.tables import (
+    agent_feedback,
     article,
     assignment,
     branch_rule,
@@ -61,9 +62,9 @@ from ai_sales.db.tables import (
 )
 from ai_sales.schemas import ProgramResponse
 from ai_sales.services.ai.assistant import generate
-from ai_sales.services.ai.eligibility import evaluate_customers_eligibility
+from ai_sales.services.ai.followup import REVIEW_DAYS
 from ai_sales.services.ai.gateway import models
-from ai_sales.services.ai.priority import classify_priority_item, count_deferred_customers
+from ai_sales.services.ai.priority import priority_sql_expressions
 from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import (
     CONDITIONS,
@@ -77,9 +78,11 @@ from ai_sales.services.monitoring import collect_monitoring_status
 from ai_sales.services.outbound import (
     current_daily_usage,
     get_outbound_policy,
+    get_pilot_authorization,
     is_global_outbound_paused,
     save_outbound_policy,
     set_global_outbound_pause,
+    set_pilot_authorization,
 )
 from ai_sales.services.workbench import capture_snapshot, rollback_agent_config
 from ai_sales.services.workflow import (
@@ -734,18 +737,15 @@ def dashboard(
         st = str(ev["status"])
         statuses[st] = statuses.get(st, 0) + 1
 
-    # --- T08 Sales Manager Intelligent Cockpit (aggregates only; zero email content) ---
+    # --- T08 / R06 Sales Manager Intelligent Cockpit (pure SQL aggregates; zero email content) ---
+    # Reuses priority_sql_expressions so manager totals reconcile 100% with per-rep sales queues.
     today_str = today.isoformat()
-    pending_rows = (
+    exprs = priority_sql_expressions(ctx.timezone, today_str)
+
+    # 1. High-priority unhandled pending tasks grouped by owner (pure SQL)
+    prio_rows = (
         ctx.conn.execute(
-            select(
-                task.c.id.label("task_id"),
-                customer.c.id.label("customer_id"),
-                customer.c.owner,
-                customer.c.email,
-                customer.c.due,
-                customer.c.blocked,
-            )
+            select(customer.c.owner, func.count().label("cnt"))
             .select_from(
                 base_join.join(
                     task,
@@ -756,77 +756,49 @@ def dashboard(
                     ),
                 )
             )
-            .where(*scope_conds)
-            .order_by(task.c.id.asc())
+            .where(*scope_conds, exprs["bucket_expr"] == "priority")
+            .group_by(customer.c.owner)
         )
         .mappings()
         .all()
     )
-    pending_list = [dict(r) for r in pending_rows]
-    eligibilities, latest_deals, latest_replies = evaluate_customers_eligibility(
-        ctx.conn,
-        ctx.tenant,
-        [
-            {"id": int(r["customer_id"]), "email": r["email"], "blocked": r["blocked"]}
-            for r in pending_list
-        ],
-        ctx.timezone,
-        today=today_str,
+    high_priority_by_owner = {str(r["owner"]): int(r["cnt"]) for r in prio_rows}
+    high_priority_unhandled = sum(high_priority_by_owner.values())
+
+    # 2. Waiting-for-review customers (driven from indexed agent_feedback review_on > today)
+    review_cids_subq = (
+        select(agent_feedback.c.customer_id)
+        .where(
+            agent_feedback.c.tenant_id == ctx.tenant,
+            agent_feedback.c.customer_id.is_not(None),
+            agent_feedback.c.feedback_type.in_(tuple(REVIEW_DAYS)),
+            agent_feedback.c.review_on.is_not(None),
+            agent_feedback.c.review_on > today_str,
+        )
+        .distinct()
     )
-    high_priority_by_owner: dict[str, int] = {}
-    waiting_review_cids: set[int] = set()
-    waiting_review_by_owner: dict[str, set[int]] = {}
-    high_priority_unhandled = 0
-    for prow in pending_list:
-        cid = int(prow["customer_id"])
-        owner_key = str(prow["owner"])
-        elig = eligibilities[cid]
-        classified = classify_priority_item(
-            task_id=int(prow["task_id"]),
-            due=prow["due"],
-            eligibility=elig,
-            deal_info=latest_deals.get(cid),
-            reply=latest_replies.get(cid),
-            today=today_str,
-        )
-        if classified and classified["bucket"] == "priority":
-            high_priority_unhandled += 1
-            high_priority_by_owner[owner_key] = high_priority_by_owner.get(owner_key, 0) + 1
-        if elig["code"] == "feedback_wait":
-            waiting_review_cids.add(cid)
-            waiting_review_by_owner.setdefault(owner_key, set()).add(cid)
-
-    # Also include confirmed deferred customers (no pending task, due > today, review_on > today).
-    scoped_owners = [str(r["owner"]) for r in summary]
-    if ctx.role == "admin":
-        _def_count, deferred_list = count_deferred_customers(
-            ctx.conn, ctx.tenant, tz_name=ctx.timezone, today=today_str, limit=10_000
-        )
-    elif ctx.role == "manager":
-        _def_count, deferred_list = count_deferred_customers(
-            ctx.conn, ctx.tenant, owners=scoped_owners, tz_name=ctx.timezone, today=today_str, limit=10_000
-        )
-    else:
-        _def_count, deferred_list = count_deferred_customers(
-            ctx.conn, ctx.tenant, owner=ctx.owner, tz_name=ctx.timezone, today=today_str, limit=10_000
-        )
-    deferred_cid_set = {int(item["customer_id"]) for item in deferred_list}
-    if deferred_cid_set:
-        owner_rows = (
-            ctx.conn.execute(
-                select(customer.c.id, customer.c.owner).where(
-                    customer.c.tenant_id == ctx.tenant,
-                    customer.c.id.in_(deferred_cid_set),
-                )
+    wait_rows = (
+        ctx.conn.execute(
+            select(customer.c.owner, func.count().label("cnt"))
+            .select_from(base_join)
+            .where(
+                *scope_conds,
+                customer.c.id.in_(review_cids_subq),
+                ~exprs["is_excluded"],
+                ~exprs["has_unknown_deliv"],
+                ~exprs["has_inflight_deliv"],
+                ~exprs["has_sent_today"],
+                exprs["is_feedback_wait"],
             )
-            .mappings()
-            .all()
+            .group_by(customer.c.owner)
         )
-        for orow in owner_rows:
-            cid = int(orow["id"])
-            waiting_review_cids.add(cid)
-            waiting_review_by_owner.setdefault(str(orow["owner"]), set()).add(cid)
+        .mappings()
+        .all()
+    )
+    waiting_review_by_owner = {str(r["owner"]): int(r["cnt"]) for r in wait_rows}
+    waiting_review_total = sum(waiting_review_by_owner.values())
 
+    # 3. Overdue expected-close active deals on eligible/contactable customers
     overdue_expected_deals = int(
         ctx.conn.execute(
             select(func.count())
@@ -836,11 +808,18 @@ def dashboard(
                     and_(deal.c.tenant_id == customer.c.tenant_id, deal.c.customer_id == customer.c.id),
                 )
             )
-            .where(*scope_conds, deal.c.stage < 4, deal.c.expected < today_str)
+            .where(
+                *scope_conds,
+                customer.c.blocked == 0,
+                ~exprs["is_unsub"],
+                deal.c.stage < 4,
+                deal.c.expected < today_str,
+            )
         ).scalar()
         or 0
     )
 
+    # 4. Unknown deliveries pending provider receipt verification
     unknown_rows = (
         ctx.conn.execute(
             select(customer.c.owner, func.count().label("cnt"))
@@ -863,7 +842,7 @@ def dashboard(
         {
             **dict(r),
             "high_priority": high_priority_by_owner.get(str(r["owner"]), 0),
-            "waiting_review": len(waiting_review_by_owner.get(str(r["owner"]), set())),
+            "waiting_review": waiting_review_by_owner.get(str(r["owner"]), 0),
             "unknown_deliveries": unknown_by_owner.get(str(r["owner"]), 0),
         }
         for r in summary
@@ -873,7 +852,7 @@ def dashboard(
         "team": ctx.user["team"] if ctx.role == "manager" and ctx.user else "",
         "high_priority_unhandled": high_priority_unhandled,
         "overdue_expected_deals": overdue_expected_deals,
-        "waiting_review": len(waiting_review_cids),
+        "waiting_review": waiting_review_total,
         "unknown_deliveries": unknown_deliveries,
     }
 
@@ -1020,6 +999,11 @@ def outbound_policy_get(ctx: RequestContext = Depends(require_roles("admin"))):
     )
     day, used = current_daily_usage(ctx.conn, ctx.tenant, ctx.timezone)
     global_paused, global_reason = is_global_outbound_paused(ctx.conn, settings=ctx.settings)
+    pilot_auth = get_pilot_authorization(ctx.conn)
+    pilot_authorized = bool(
+        pilot_auth["approved"]
+        and (pilot_auth["tenant_id"] is None or int(pilot_auth["tenant_id"]) == int(ctx.tenant))
+    )
     return serialize(
         {
             "policy": policy,
@@ -1032,8 +1016,10 @@ def outbound_policy_get(ctx: RequestContext = Depends(require_roles("admin"))):
             },
             "sender": ctx.sender,
             "live": bool(ctx.flow["live"]),
+            "pilot_authorized": pilot_authorized,
+            "pilot_authorization_mode": pilot_auth["mode"] if pilot_authorized else "unverified",
             "global_paused": global_paused,
-            "global_pause_reason": global_reason,
+            "global_pause_reason": global_reason if ctx.operator else "",
         }
     )
 
@@ -1118,10 +1104,76 @@ def platform_outbound_pause(
     )
 
 
+@router.post("/api/v1/platform/pilot-authorization")
+def platform_pilot_authorization(
+    ctx: RequestContext = Depends(require_operator),
+    form: FormData = Depends(require_csrf),
+):
+    """Grant or revoke audited single-tenant authorization for live pilot outbound email."""
+    approved = _form_flag(form, "approved")
+    target_tenant = form_int(form, "tenant_id")
+    mode = form_str(form, "mode", default="blind_review_approved")
+    reason = form_str(form, "reason", default="")
+    try:
+        with ctx.global_tx() as conn:
+            if approved:
+                if target_tenant is None or target_tenant <= 0:
+                    raise BadRequestError("授予真实发信试点授权必须指定有效的目标租户 ID")
+                if not conn.execute(
+                    select(workspace.c.id).where(workspace.c.id == target_tenant)
+                ).scalar():
+                    raise NotFoundError("目标企业不存在")
+            state = set_pilot_authorization(
+                conn,
+                tenant_id=target_tenant if approved else None,
+                approved=approved,
+                mode=mode,
+                reason=reason or ("平台运营撤销试点授权" if not approved else ""),
+                actor=ctx.owner,
+            )
+            record_audit_ctx(
+                ctx,
+                conn,
+                "platform_pilot_authorization",
+                resource=f"workspace:{target_tenant}" if target_tenant else "platform:pilot",
+                detail=f"approved={int(approved)} mode={state['mode']} reason={state['reason']}",
+                tenant_id=target_tenant if approved and target_tenant else ctx.tenant,
+            )
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+    return serialize(
+        {
+            "authorization": state,
+            "message": (
+                f"已授予企业 #{state['tenant_id']} 受控真实发信试点授权（模式：{state['mode']}）。"
+                if state["approved"]
+                else "已撤销真实发信试点授权，所有企业默认禁止真实外发。"
+            ),
+        }
+    )
+
+
 # --- T06 Runtime Monitoring & Alerting ---------------------------------------
 
 
 @router.get("/api/v1/monitoring/status")
-def monitoring_status(ctx: RequestContext = Depends(require_admin_or_operator)):
-    """System health, worker heartbeat, queue backlog, unknown delivery, and LLM reservation alerts."""
-    return serialize(collect_monitoring_status(ctx.conn, tz_name=ctx.timezone))
+def monitoring_status(
+    ctx: RequestContext = Depends(require_admin_or_operator),
+    scope: str | None = Query(default=None, pattern="^(tenant|platform)$"),
+):
+    """Monitoring status strictly isolated by scope (R04 / F3).
+
+    - Tenant admins always receive tenant-only metrics and sanitized service status.
+    - Platform operators receive platform-wide totals unless ``scope=tenant`` is requested.
+    """
+    resolved_scope = scope or ("platform" if ctx.operator else "tenant")
+    if resolved_scope == "platform" and not ctx.operator:
+        raise ForbiddenError("仅平台运营可查看全局运行监控")
+    return serialize(
+        collect_monitoring_status(
+            ctx.conn,
+            scope=resolved_scope,
+            tenant_id=ctx.tenant if resolved_scope == "tenant" else None,
+            tz_name=ctx.timezone,
+        )
+    )

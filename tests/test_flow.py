@@ -248,10 +248,31 @@ def test_knowledge_and_timer(client):
 
 
 def queue_live(client: TestClient, monkeypatch):
+    from ai_sales.services.outbound import set_pilot_authorization
+
     register(client)
     monkeypatch.setenv("SALES_SMTP_TENANT", "3")
     monkeypatch.setenv("SALES_SMTP_HOST", "smtp.example.invalid")
     monkeypatch.setenv("SALES_SMTP_FROM", "test@example.org")
+    with client.app.state.engine.begin() as conn:
+        set_pilot_authorization(
+            conn,
+            tenant_id=3,
+            approved=True,
+            mode="blind_review_approved",
+            reason="测试租户受控试点授权",
+            actor="test-operator",
+        )
+    assert (
+        post(
+            client,
+            "/api/v1/outbound-policy",
+            daily_limit="20",
+            whitelist="@example.com",
+            whitelist_enforced="on",
+        ).status_code
+        == 200
+    )
     post(client, "/workflow", gap=4, at_time="10:00", live="on")
     prepare(client)
     assert approve(client).status_code == 400

@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "timeline": [
+    {
+      "step": "1_inject_live_and_unknown_delivery",
+      "at": "2026-12-21T14:00:36+00:00",
+      "detail": "租户 #3 处于 live=1 且存在 1 笔 unknown 投递 (task_id=1)"
+    },
+    {
+      "step": "2_emergency_pause_activated",
+      "at": "2026-12-21T14:00:36+00:00",
+      "detail": "企业级紧急暂停已激活并写入审计日志"
+    },
+    {
+      "step": "3_isolated_backup_restore_and_freeze",
+      "at": "2026-12-21T14:00:36+00:00",
+      "detail": "17 张核心表哈希 100% 一致，恢复后已默认冻结 live=0 且启用全局暂停；识别 1 笔待核对 unknown 回执 (<r07-unk@example.org>)",
+      "timings_ms": {
+        "precheck_ms": 0.15,
+        "backup_ms": 1.05,
+        "restore_ms": 1.5,
+        "verify_ms": 3.82,
+        "freeze_ms": 1.9,
+        "total_recovery_ms": 12.82
+      }
+    }
+  ],
+  "targets": {
+    "rpo_goal_minutes": 15,
+    "rto_goal_minutes": 60
+  },
+  "measured_isolated_drill_ms": 12.82,
+  "production_gap_list": [
+    "本演练为隔离单机逻辑备份/恢复，不等同于生产 PostgreSQL WAL 连续归档 + PITR 物理恢复窗口。",
+    "生产 RPO ≤ 15 分钟须在生产 RDS/自建集群配置 WAL 归档频率与跨可用区异地备份后实测验证。",
+    "生产 RTO ≤ 60 分钟须包含应用容器切换、DNS/负载均衡切流与真实 SMTP 服务商后台人工核对回执耗时。"
+  ]
+}

@@ -166,7 +166,7 @@ export function Platform() {
   const { page: p, data } = useApp();
   const [mon, setMon] = useState(null);
   useEffect(() => {
-    fetchJson("monitoring/status").then(setMon).catch(() => {});
+    fetchJson("monitoring/status?scope=platform").then(setMon).catch(() => {});
   }, [data]);
   return (
     <>

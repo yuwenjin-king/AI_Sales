@@ -363,16 +363,16 @@ export function Workflow() {
               name="daily_limit"
               type="number"
               min="0"
-              max="10000"
+              max="20"
               value={pol.daily_limit}
-              label="单日真实发信上限（默认 20 封）"
+              label="单日真实发信上限（试点上限 20 封）"
             />
             <Field
               name="whitelist"
               type="textarea"
               optional
               value={pol.whitelist}
-              label="收件人白名单（每行一个完整邮箱或 @域名，留空则不限制）"
+              label="收件人白名单（真实发信必填，每行一个完整邮箱或 @域名，留空则一律拦截）"
               placeholder="pilot@example.com&#10;@partner.example.org"
             />
             <label>

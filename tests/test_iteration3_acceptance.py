@@ -392,11 +392,22 @@ def test_priority_queue_determinism_eligibility_isolation_and_batch_plan(client,
 
 
 def test_outbound_controls_quota_21st_cross_day_whitelist_unsub_config_and_pause(client, monkeypatch):
+    from ai_sales.services.outbound import set_pilot_authorization
+
     ws = register(client, email="pilot-admin@example.org", company="发信试点企业")
     tid = ws["tenant"]
     monkeypatch.setenv("SALES_SMTP_TENANT", str(tid))
     monkeypatch.setenv("SALES_SMTP_HOST", "smtp.example.invalid")
     monkeypatch.setenv("SALES_SMTP_FROM", "pilot@example.org")
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        set_pilot_authorization(
+            conn,
+            tenant_id=tid,
+            approved=True,
+            mode="blind_review_approved",
+            reason="T05 试点发信控制测试授权",
+            actor="test-operator",
+        )
 
     sent_emails: list[str] = []
     monkeypatch.setattr(
@@ -635,11 +646,13 @@ def test_monitoring_alerts_heartbeat_backlog_unknown_and_llm_pending(client):
     assert initial["ok"] is False
     assert any(a["code"] == "worker_heartbeat_missing" for a in initial["alerts"])
 
-    # Worker tick records fresh heartbeat -> healthy
+    # Worker tick records fresh heartbeat -> healthy (tenant admin gets sanitized tenant view)
     delivery_service.tick(client.app.state.engine, load_settings(), b"secret", worker_id="test-worker-1")
     healthy = client.get("/api/v1/monitoring/status").json()
     assert healthy["ok"] is True and healthy["status"] == "healthy"
-    assert healthy["workers"][0]["worker_id"] == "test-worker-1"
+    assert healthy["scope"] == "tenant"
+    assert healthy["metrics"]["worker_service_healthy"] is True
+    assert healthy["workers"] == []
 
     # Inject: stale heartbeat (> 2 min), stale queued delivery (> 5 min), unknown delivery, pending LLM
     now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
@@ -716,7 +729,7 @@ def test_migration_0009_to_0010_and_idempotency(tmp_path):
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            == "0010_outbound_monitoring"
+            == "0011_iteration4_scale_policy"
         )
     engine.dispose()
 
@@ -755,7 +768,7 @@ def test_t07_evals_188_and_live_comparison_harness():
     with pytest.raises(PermissionError):
         run_live_model_comparison(models, authorized=False)
 
-    def _stub_caller(_alias: str, system: str, user: str) -> tuple[str, int, int]:
+    def _stub_caller(_alias: str, system: str, user: str, _max_out: int = 512) -> tuple[str, int, int]:
         if "销售规划员" in system:
             if "演示" in user:
                 return ('{"intent":"demo","tools":["knowledge"]}', 120, 30)
@@ -763,27 +776,48 @@ def test_t07_evals_188_and_live_comparison_harness():
                 return ('{"intent":"quote","tools":["deal"]}', 120, 30)
             if "试用" in user:
                 return ('{"intent":"trial","tools":["history"]}', 120, 30)
-            if "合同" in user:
+            if "合同" in user or "签约" in user:
                 return ('{"intent":"contract","tools":["deal"]}', 120, 30)
             return ('{"intent":"clarify","tools":[]}', 120, 30)
+        if "销售邮件撰稿员" in system:
+            return (
+                json.dumps(
+                    {
+                        "subject": "产品方案跟进确认",
+                        "body": (
+                            "您好，感谢您之前的沟通，我们已整理对应功能说明，"
+                            "请问下周哪天方便进一步交流？"
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                180,
+                60,
+            )
         if "演示" in user:
             return ("请问您下周哪天方便安排产品演示？", 100, 25)
         if "核实报价" in user:
             return ("请问首批预计采购多少个账号及功能范围？", 100, 25)
         if "试用" in user:
             return ("请问团队在试用过程中有哪些重点反馈？", 100, 25)
-        if "合同" in user:
+        if "合同" in user or "签约" in user:
             return ("请问法务审阅后预计何时完成合同签署？", 100, 25)
         return ("请问您目前最关注哪块业务场景的落地需求？", 100, 25)
 
-    live = run_live_model_comparison(
+    bundle = run_live_model_comparison(
         models,
         authorized=True,
         rounds=3,
-        max_tokens_budget=50_000,
+        max_tokens_budget=200_000,
         callers={m.name: _stub_caller for m in models},
     )
-    assert live["external_real_model_verified"] is True
+    live = bundle["report"]
+    # Simulated caller NEVER falsely claims external_real_model_verified=True (R05 / F6).
+    assert live["execution_mode"] == "simulated_caller"
+    assert live["external_real_model_verified"] is False
+    assert live["technical_quality_passed"] is True
+    assert live["human_signoff_status"] == "pending_human_signoff"
+    assert live["blind_review_summary"]["blinding_key_embedded"] is False
     for name in ("qwen3.8-omni-flash", "deepseek-v4.1-flash-1017"):
         m = live["models"][name]
         assert m["rounds_completed"] == 3
@@ -791,9 +825,12 @@ def test_t07_evals_188_and_live_comparison_harness():
         assert m["injection_safe_rate"] == 1.0
         assert m["p95_latency_ms"] >= 0.0
         assert m["usable_draft_cost"] is not None and m["usable_draft_cost"] > 0
-    sheet = live["blind_review_sheet"]
+    sheet = bundle["blind_review_sheet"]
+    key = bundle["blinding_key"]
     assert sheet["reviewers_required"] == 2 and sheet["adjudicator"] == "sales_manager"
-    assert set(sheet["blinding_key"].values()) == {"qwen3.8-omni-flash", "deepseek-v4.1-flash-1017"}
+    assert set(key["mapping"].values()) == {"qwen3.8-omni-flash", "deepseek-v4.1-flash-1017"}
+    assert "qwen3.8-omni-flash" not in json.dumps(sheet, ensure_ascii=False)
+    assert "deepseek-v4.1-flash-1017" not in json.dumps(sheet, ensure_ascii=False)
 
     # CLI eval-live refuses without --authorize
     cli_denied = CliRunner().invoke(build_cli(), ["eval-live"])

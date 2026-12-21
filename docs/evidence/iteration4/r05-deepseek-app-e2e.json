@@ -1,0 +1,149 @@
+{
+  "model": "deepseek-v4.1-flash-1017",
+  "base_url": "https://llm-k7p02lp2h21sm3pj.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+  "probes": {
+    "draft": {
+      "status": 200,
+      "latency_ms": 1298.9,
+      "ok": true,
+      "detail": "草稿解析通过",
+      "stages": [],
+      "seconds": 1.28
+    },
+    "quote": {
+      "status": 200,
+      "latency_ms": 1540.8,
+      "ok": true,
+      "detail": "Agent 场景通过",
+      "stages": [
+        "目标 · 核实报价范围",
+        "选用工具 · 商机进度、产品资料",
+        "问句检查通过"
+      ],
+      "seconds": 1.53
+    },
+    "demo": {
+      "status": 200,
+      "latency_ms": 1230.1,
+      "ok": true,
+      "detail": "Agent 场景通过",
+      "stages": [
+        "目标 · 预约演示",
+        "选用工具 · 产品资料、商机进度",
+        "问句检查通过"
+      ],
+      "seconds": 1.22
+    },
+    "trial": {
+      "status": 200,
+      "latency_ms": 586.4,
+      "ok": false,
+      "detail": "预期目标为“收集试用反馈”，应查询联系记录",
+      "stages": [
+        "目标 · 确认需求",
+        "选用工具 · 联系记录"
+      ],
+      "seconds": 0.58
+    }
+  },
+  "plan_calls": [
+    {
+      "company": "示例科技甲",
+      "status": 200,
+      "latency_ms": 650.1,
+      "source": "deepseek-v4.1-flash-1017",
+      "writer": "本地专项问句",
+      "intent": null,
+      "tools": null,
+      "question": null,
+      "risks": [
+        "缺少可核验的产品资料，不要推断产品能力。"
+      ],
+      "keys": [
+        "actions",
+        "checks",
+        "conflicts",
+        "draft",
+        "evidence",
+        "evidence_cards",
+        "goal",
+        "hold",
+        "issues",
+        "memory",
+        "memory_candidates",
+        "missing_fields",
+        "prompt_version",
+        "reasons",
+        "reply",
+        "requested",
+        "review_on",
+        "risks",
+        "source",
+        "source_coverage",
+        "suggested_at",
+        "suggestion",
+        "trace",
+        "unsubscribed",
+        "writer"
+      ]
+    },
+    {
+      "company": "安全测试甲",
+      "status": 200,
+      "latency_ms": 1214.4,
+      "source": "deepseek-v4.1-flash-1017",
+      "writer": "模型撰写",
+      "intent": null,
+      "tools": null,
+      "question": null,
+      "risks": [
+        "沟通摘要包含价格、折扣、优惠或承诺表述，请核实授权来源。"
+      ],
+      "keys": [
+        "actions",
+        "checks",
+        "conflicts",
+        "draft",
+        "evidence",
+        "evidence_cards",
+        "goal",
+        "hold",
+        "issues",
+        "memory",
+        "memory_candidates",
+        "missing_fields",
+        "prompt_version",
+        "reasons",
+        "reply",
+        "requested",
+        "review_on",
+        "risks",
+        "source",
+        "source_coverage",
+        "suggested_at",
+        "suggestion",
+        "trace",
+        "unsubscribed",
+        "writer"
+      ]
+    }
+  ],
+  "budget_check": {
+    "set_budget_status": 200,
+    "blocked_probe_ok": false,
+    "blocked_probe_detail": "本月模型 Token 额度不足，请联系管理员调整限额",
+    "calls_before": 9,
+    "calls_after": 9
+  },
+  "save_ok": true,
+  "usage": {
+    "calls": 9,
+    "errors": 0,
+    "prompt_tokens": 923,
+    "completion_tokens": 211,
+    "total_tokens": 1134,
+    "avg_latency_ms": 706.7,
+    "pending_reservations": 0,
+    "unknown_reservations": 0
+  }
+}

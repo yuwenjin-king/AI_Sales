@@ -394,8 +394,9 @@ def priority_queue(
     q: str = Query(default="", max_length=100),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
+    include_body: bool = Query(default=True),
 ):
-    """Read-only, deterministic local priority queue for the logged-in sales owner (T03)."""
+    """Read-only, deterministic, DB-paginated local priority queue (T03 / R06)."""
     queue = build_priority_queue(
         ctx.conn,
         ctx.tenant,
@@ -405,6 +406,7 @@ def priority_queue(
         bucket=bucket,
         page=page,
         page_size=page_size,
+        include_body=include_body,
     )
     return serialize(
         {
@@ -419,6 +421,47 @@ def priority_queue(
             "deferred_customers": queue["deferred_customers"],
         }
     )
+
+
+@router.get("/tasks/{tid}")
+def get_task_detail(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+):
+    """Load a single owned task's full draft body & metadata on demand (R06)."""
+    row = (
+        ctx.conn.execute(
+            select(
+                task.c.id,
+                task.c.version,
+                task.c.state,
+                task.c.subject,
+                task.c.body,
+                customer.c.id.label("cid"),
+                customer.c.company,
+                customer.c.contact,
+                customer.c.email,
+                customer.c.due,
+                customer.c.note,
+            )
+            .select_from(
+                task.join(
+                    customer,
+                    and_(customer.c.id == task.c.customer_id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                task.c.id == tid,
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if not row:
+        raise NotFoundError()
+    return serialize({"task": dict(row)})
 
 
 def _parse_batch_task_ids(form: FormData) -> list[int]:
