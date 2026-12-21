@@ -6,7 +6,7 @@ import json
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.engine import Connection
 from starlette.datastructures import FormData
@@ -20,10 +20,18 @@ from ai_sales.core.context import (
     require_sales_member,
 )
 from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from ai_sales.core.responses import pagination_meta, serialize
 from ai_sales.core.time import utc_now
 from ai_sales.db import set_rls_tenant
 from ai_sales.db.tables import agent_feedback, agent_run, client_memory, customer, member, task, workspace
-from ai_sales.schemas import MemoryResponse, MessageResponse, PlanResponse, ReviewResponse
+from ai_sales.schemas import (
+    BatchPlanResponse,
+    MemoryResponse,
+    MessageResponse,
+    PlanResponse,
+    PriorityQueueResponse,
+    ReviewResponse,
+)
 from ai_sales.services.ai.copilot import (
     MODEL_ERRORS,
     context_for,
@@ -33,11 +41,12 @@ from ai_sales.services.ai.copilot import (
     research,
     write_question,
 )
+from ai_sales.services.ai.eligibility import evaluate_customer_eligibility
 from ai_sales.services.ai.followup import memory_candidates, memory_key
 from ai_sales.services.ai.policy import INTENTS, TOOLS, choose_tools, decide, review_draft
+from ai_sales.services.ai.priority import build_priority_queue
 from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import KINDS, owned_customer
-from ai_sales.services.compliance import is_unsubscribed
 
 router = APIRouter(prefix="/api/v1", tags=["Copilot"])
 
@@ -65,8 +74,17 @@ def _load_task(ctx: RequestContext, conn: Connection, tid: int, form: FormData) 
     )
     if not row or ctx.role == "manager":
         raise NotFoundError()
-    if is_unsubscribed(conn, ctx.tenant, str(row["email"]).strip().lower()):
+    elig = evaluate_customer_eligibility(
+        conn,
+        ctx.tenant,
+        int(row["id"]),
+        ctx.timezone,
+        contact_row={"email": row["email"], "blocked": row["blocked"]},
+    )
+    if elig["unsubscribed"]:
         raise ConflictError("客户已退订或标记拒收，停止生成外联建议")
+    if elig["deal_closed"]:
+        raise ConflictError("客户商机已结单，停止生成外联建议")
     if not ctx.agent["enabled"] or row["version"] != form_int(form, "version"):
         raise ConflictError("任务已变化或岗位已暂停，请刷新")
     return dict(row)
@@ -366,4 +384,196 @@ def run_agent(
             "body": str(cust["body"]),
             "version": int(cust["version"]),
         },
+    }
+
+
+@router.get("/priority-queue", response_model=PriorityQueueResponse)
+def priority_queue(
+    ctx: RequestContext = Depends(require_sales_member),
+    bucket: str = Query(default="all", pattern="^(all|priority|normal|hold)$"),
+    q: str = Query(default="", max_length=100),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+):
+    """Read-only, deterministic local priority queue for the logged-in sales owner (T03)."""
+    queue = build_priority_queue(
+        ctx.conn,
+        ctx.tenant,
+        ctx.owner,
+        ctx.timezone,
+        q=q,
+        bucket=bucket,
+        page=page,
+        page_size=page_size,
+    )
+    return serialize(
+        {
+            "today": queue["today"],
+            "timezone": queue["timezone"],
+            "bucket": queue["bucket"],
+            "counts": queue["counts"],
+            "items": queue["items"],
+            "pagination": pagination_meta(
+                page=page, page_size=page_size, total=int(queue["total_selected"])
+            ),
+            "deferred_customers": queue["deferred_customers"],
+        }
+    )
+
+
+def _parse_batch_task_ids(form: FormData) -> list[int]:
+    raw_values: list[str] = []
+    for item in form.getlist("task_ids"):
+        if isinstance(item, str):
+            raw_values.extend(part.strip() for part in item.split(",") if part.strip())
+    if not raw_values:
+        single = form_str(form, "task_ids", default="")
+        if single:
+            raw_values.extend(part.strip() for part in single.split(",") if part.strip())
+    if not raw_values:
+        raise BadRequestError("请选择至少 1 条待办任务进行批量预览")
+    seen: set[int] = set()
+    parsed: list[int] = []
+    for raw in raw_values:
+        try:
+            tid = int(raw)
+        except ValueError as exc:
+            raise BadRequestError("任务编号格式无效") from exc
+        if tid <= 0:
+            raise BadRequestError("任务编号必须为正整数")
+        if tid not in seen:
+            seen.add(tid)
+            parsed.append(tid)
+    if len(parsed) > 20:
+        raise BadRequestError("单次批量预览最多支持 20 条任务")
+    return parsed
+
+
+@router.post("/tasks/batch-plan", response_model=BatchPlanResponse)
+def batch_local_plan(
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    """Strictly read-only local batch planning preview (max 20 tasks, T04).
+
+    Never invokes external LLMs, never modifies drafts/due dates/approvals, and
+    never enqueues outbound emails.
+    """
+    if not ctx.agent["enabled"]:
+        raise ConflictError("岗位已暂停，无法执行批量规划预览")
+    task_ids = _parse_batch_task_ids(form)
+
+    rows = (
+        ctx.conn.execute(
+            select(customer, task.c.id.label("tid"), task.c.version, task.c.subject, task.c.body)
+            .select_from(
+                task.join(
+                    customer,
+                    and_(customer.c.id == task.c.customer_id, customer.c.tenant_id == task.c.tenant_id),
+                )
+            )
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.owner == ctx.owner,
+                task.c.state == "pending",
+                task.c.id.in_(task_ids),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    by_tid = {int(r["tid"]): dict(r) for r in rows}
+
+    results: list[dict[str, Any]] = []
+    for tid in task_ids:
+        cust = by_tid.get(tid)
+        if not cust:
+            results.append(
+                {
+                    "task_id": tid,
+                    "ok": False,
+                    "error": "任务不存在、无权限或非待审批状态",
+                }
+            )
+            continue
+
+        cid = int(cust["id"])
+        context = context_for(ctx.conn, ctx.tenant, cid, ctx.timezone)
+        elig = context["eligibility"]
+        if elig["status"] == "excluded":
+            results.append(
+                {
+                    "task_id": tid,
+                    "customer_id": cid,
+                    "company": cust["company"],
+                    "contact": cust["contact"],
+                    "ok": False,
+                    "eligibility_status": elig["status"],
+                    "eligibility_code": elig["code"],
+                    "error": elig["reason"],
+                }
+            )
+            continue
+
+        note = str(cust["note"] or "")[:2000]
+        tools = choose_tools(list(TOOLS), None, context, note)
+        evidence = research(ctx.conn, ctx.tenant, cust, tools, context, ctx.timezone)
+        knowledge = knowledge_evidence(evidence)
+        decision = decide(
+            note,
+            "auto",
+            None,
+            context,
+            {**evidence, "conflicts": knowledge["conflicts"]},
+            context["today"],
+        )
+        intent = decision["intent"]
+        label, question = INTENTS[intent]
+        checks = list(decision["checks"])
+        if not note.strip():
+            checks.append("缺少本次沟通摘要，请先确认需求。")
+        if (cust["due"] or "") < context["today"]:
+            checks.append("跟进已逾期，核实是否已在线下联系。")
+
+        if context["hold"]:
+            suggestion = ""
+            writer = "暂缓联系"
+        elif decision["focus"]:
+            suggestion = decision["focus"]
+            writer = "本地专项问句"
+        else:
+            suggestion = question
+            writer = "本地撰写"
+
+        issues = review_draft(str(cust["subject"] or ""), str(cust["body"] or ""))
+        results.append(
+            {
+                "task_id": tid,
+                "customer_id": cid,
+                "version": int(cust["version"]),
+                "company": cust["company"],
+                "contact": cust["contact"],
+                "due": cust["due"],
+                "ok": True,
+                "eligibility_status": elig["status"],
+                "eligibility_code": elig["code"],
+                "goal": label,
+                "suggestion": suggestion,
+                "writer": writer,
+                "hold": context["hold"],
+                "review_on": context["review_on"],
+                "checks": checks,
+                "issues": issues,
+                "reasons": decision["reasons"],
+                "missing_fields": decision["missing_fields"],
+                "risks": decision["risks"],
+                "suggested_at": decision["suggested_at"],
+                "source": "本地批量预览",
+            }
+        )
+
+    return {
+        "count": len(results),
+        "max_batch": 20,
+        "results": results,
     }

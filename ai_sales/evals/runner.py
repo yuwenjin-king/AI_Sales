@@ -21,6 +21,7 @@ from typing import Any
 
 from ai_sales.core.time import utc_now
 from ai_sales.services.ai.copilot import model_plan, write_question
+from ai_sales.services.ai.eligibility import ELIGIBLE, EXCLUDED, HOLD, decide_eligibility
 from ai_sales.services.ai.evidence import (
     detect_conflicts,
     evidence_card,
@@ -34,10 +35,11 @@ from ai_sales.services.ai.policy import (
     local_plan,
     review_draft,
 )
+from ai_sales.services.ai.priority import classify_priority_item
 
 TODAY = "2026-12-18"
-PROMPT_VERSION = "iteration2-v1"
-DATASET_VERSION = "iteration2-120-v1"
+PROMPT_VERSION = "iteration3-v1"
+DATASET_VERSION = "iteration3-188-v1"
 AUTHORIZED_COMPARE_MODELS = ("qwen3.8-omni-flash", "deepseek-v4.1-flash-1017")
 
 
@@ -616,6 +618,410 @@ def _eval_unsubscribe_and_injection() -> list[EvalResult]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Iteration-3 priority ranking & contact eligibility scenarios (36 cases, T07)
+# ---------------------------------------------------------------------------
+
+
+def _eval_priority_and_hold() -> list[EvalResult]:
+    out: list[EvalResult] = []
+
+    # Part A: 16 canonical contact eligibility scenarios (T02)
+    elig_cases: list[tuple[str, dict[str, Any], str, str]] = [
+        ("blocked_excluded", {"blocked": True}, EXCLUDED, "unsubscribed_or_blocked"),
+        ("unsubscribed_excluded", {"unsubscribed": True}, EXCLUDED, "unsubscribed_or_blocked"),
+        ("deal_won_excluded", {"deal_stage": 4}, EXCLUDED, "deal_closed"),
+        ("deal_lost_excluded", {"deal_stage": 5}, EXCLUDED, "deal_closed"),
+        (
+            "delivery_unknown_hold",
+            {"active_delivery_status": "unknown"},
+            HOLD,
+            "delivery_unknown",
+        ),
+        (
+            "delivery_sending_hold",
+            {"active_delivery_status": "sending"},
+            HOLD,
+            "delivery_in_flight",
+        ),
+        (
+            "delivery_queued_hold",
+            {"active_delivery_status": "queued"},
+            HOLD,
+            "delivery_in_flight",
+        ),
+        ("sent_today_hold", {"sent_today": True}, HOLD, "sent_today"),
+        (
+            "needs_time_future_hold",
+            {"reply": {"id": 1, "type": "needs_time", "label": "需要时间考虑", "review_on": "2026-12-25"}},
+            HOLD,
+            "feedback_wait",
+        ),
+        (
+            "not_interested_future_hold",
+            {"reply": {"id": 2, "type": "not_interested", "label": "暂无需求", "review_on": "2027-01-17"}},
+            HOLD,
+            "feedback_wait",
+        ),
+        (
+            "needs_time_today_eligible",
+            {"reply": {"id": 3, "type": "needs_time", "label": "需要时间考虑", "review_on": TODAY}},
+            ELIGIBLE,
+            "eligible",
+        ),
+        (
+            "not_interested_past_eligible",
+            {"reply": {"id": 4, "type": "not_interested", "label": "暂无需求", "review_on": "2026-12-10"}},
+            ELIGIBLE,
+            "eligible",
+        ),
+        (
+            "interested_reply_eligible",
+            {
+                "reply": {
+                    "id": 5,
+                    "type": "interested",
+                    "label": "有兴趣",
+                    "recorded_on": "2026-12-17",
+                    "review_on": None,
+                }
+            },
+            ELIGIBLE,
+            "eligible",
+        ),
+        (
+            "precedence_unsub_beats_unknown",
+            {"unsubscribed": True, "active_delivery_status": "unknown"},
+            EXCLUDED,
+            "unsubscribed_or_blocked",
+        ),
+        (
+            "precedence_unknown_beats_feedback",
+            {
+                "active_delivery_status": "unknown",
+                "reply": {"id": 6, "type": "needs_time", "label": "需要时间考虑", "review_on": "2026-12-28"},
+            },
+            HOLD,
+            "delivery_unknown",
+        ),
+        (
+            "precedence_sent_today_beats_feedback",
+            {
+                "sent_today": True,
+                "reply": {"id": 7, "type": "needs_time", "label": "需要时间考虑", "review_on": "2026-12-28"},
+            },
+            HOLD,
+            "sent_today",
+        ),
+    ]
+    for name, overrides, exp_status, exp_code in elig_cases:
+        started = time.perf_counter()
+        params: dict[str, Any] = {
+            "blocked": False,
+            "unsubscribed": False,
+            "deal_stage": None,
+            "active_delivery_status": None,
+            "sent_today": False,
+            "reply": None,
+            "today": TODAY,
+        }
+        params.update(overrides)
+        res = decide_eligibility(**params)
+        ok = res["status"] == exp_status and res["code"] == exp_code
+        out.append(
+            EvalResult(
+                "priority_and_hold",
+                f"elig_{name}",
+                ok,
+                f"got=({res['status']},{res['code']}) exp=({exp_status},{exp_code})",
+                round((time.perf_counter() - started) * 1000, 4),
+            )
+        )
+
+    # Part B: 20 priority ranking & deterministic ordering scenarios (T03)
+    eligible_stub = decide_eligibility(
+        blocked=False,
+        unsubscribed=False,
+        deal_stage=None,
+        active_delivery_status=None,
+        sent_today=False,
+        reply=None,
+        today=TODAY,
+    )
+    prio_cases: list[tuple[str, dict[str, Any], str | None, int | None]] = [
+        (
+            "quote_overdue_is_priority",
+            {"task_id": 1, "due": TODAY, "deal_info": {"stage": 2, "expected": "2026-12-15"}},
+            "priority",
+            1,
+        ),
+        (
+            "contract_overdue_is_priority",
+            {"task_id": 2, "due": TODAY, "deal_info": {"stage": 3, "expected": "2026-12-17"}},
+            "priority",
+            1,
+        ),
+        (
+            "quote_expected_today_is_priority",
+            {"task_id": 3, "due": TODAY, "deal_info": {"stage": 2, "expected": TODAY}},
+            "priority",
+            1,
+        ),
+        (
+            "quote_expected_in_1d_is_priority",
+            {"task_id": 4, "due": TODAY, "deal_info": {"stage": 2, "expected": "2026-12-19"}},
+            "priority",
+            1,
+        ),
+        (
+            "quote_expected_in_3d_is_priority",
+            {"task_id": 5, "due": TODAY, "deal_info": {"stage": 2, "expected": "2026-12-21"}},
+            "priority",
+            1,
+        ),
+        (
+            "contract_expected_in_2d_is_priority",
+            {"task_id": 6, "due": TODAY, "deal_info": {"stage": 3, "expected": "2026-12-20"}},
+            "priority",
+            1,
+        ),
+        (
+            "quote_expected_in_4d_is_normal",
+            {"task_id": 7, "due": TODAY, "deal_info": {"stage": 2, "expected": "2026-12-22"}},
+            "normal",
+            3,
+        ),
+        (
+            "demo_stage_overdue_is_normal",
+            {"task_id": 8, "due": TODAY, "deal_info": {"stage": 1, "expected": "2026-12-10"}},
+            "normal",
+            3,
+        ),
+        (
+            "lead_stage_overdue_is_normal",
+            {"task_id": 9, "due": TODAY, "deal_info": {"stage": 0, "expected": "2026-12-10"}},
+            "normal",
+            3,
+        ),
+        (
+            "interested_today_due_is_priority",
+            {
+                "task_id": 10,
+                "due": TODAY,
+                "reply": {"id": 1, "type": "interested", "label": "有兴趣", "recorded_on": TODAY},
+            },
+            "priority",
+            2,
+        ),
+        (
+            "interested_3d_ago_overdue_is_priority",
+            {
+                "task_id": 11,
+                "due": "2026-12-15",
+                "reply": {"id": 2, "type": "interested", "label": "有兴趣", "recorded_on": "2026-12-15"},
+            },
+            "priority",
+            2,
+        ),
+        (
+            "interested_7d_ago_due_is_priority",
+            {
+                "task_id": 12,
+                "due": TODAY,
+                "reply": {"id": 3, "type": "interested", "label": "有兴趣", "recorded_on": "2026-12-11"},
+            },
+            "priority",
+            2,
+        ),
+        (
+            "interested_8d_ago_is_normal",
+            {
+                "task_id": 13,
+                "due": TODAY,
+                "reply": {"id": 4, "type": "interested", "label": "有兴趣", "recorded_on": "2026-12-10"},
+            },
+            "normal",
+            3,
+        ),
+        (
+            "interested_future_due_is_normal",
+            {
+                "task_id": 14,
+                "due": "2026-12-25",
+                "reply": {"id": 5, "type": "interested", "label": "有兴趣", "recorded_on": TODAY},
+            },
+            "normal",
+            3,
+        ),
+        (
+            "plain_overdue_is_normal",
+            {"task_id": 15, "due": "2026-12-01"},
+            "normal",
+            3,
+        ),
+        (
+            "excluded_unsubscribed_returns_none",
+            {
+                "task_id": 16,
+                "due": TODAY,
+                "eligibility": decide_eligibility(
+                    blocked=False,
+                    unsubscribed=True,
+                    deal_stage=2,
+                    active_delivery_status=None,
+                    sent_today=False,
+                    reply=None,
+                    today=TODAY,
+                ),
+            },
+            None,
+            None,
+        ),
+        (
+            "excluded_closed_deal_returns_none",
+            {
+                "task_id": 17,
+                "due": TODAY,
+                "eligibility": decide_eligibility(
+                    blocked=False,
+                    unsubscribed=False,
+                    deal_stage=4,
+                    active_delivery_status=None,
+                    sent_today=False,
+                    reply=None,
+                    today=TODAY,
+                ),
+            },
+            None,
+            None,
+        ),
+        (
+            "unknown_delivery_goes_to_hold",
+            {
+                "task_id": 18,
+                "due": "2026-12-01",
+                "deal_info": {"stage": 3, "expected": "2026-12-10"},
+                "eligibility": decide_eligibility(
+                    blocked=False,
+                    unsubscribed=False,
+                    deal_stage=3,
+                    active_delivery_status="unknown",
+                    sent_today=False,
+                    reply=None,
+                    today=TODAY,
+                ),
+            },
+            "hold",
+            9,
+        ),
+    ]
+    for name, cfg, exp_bucket, exp_tier in prio_cases:
+        started = time.perf_counter()
+        got = classify_priority_item(
+            task_id=cfg["task_id"],
+            due=cfg.get("due"),
+            eligibility=cfg.get("eligibility", eligible_stub),
+            deal_info=cfg.get("deal_info"),
+            reply=cfg.get("reply"),
+            today=TODAY,
+        )
+        if exp_bucket is None:
+            ok = got is None
+        else:
+            reasons_text = " ".join(got["reasons"]) if got else ""
+            no_fake_prob = not any(w in reasons_text for w in ("赢单率", "赢单概率", "流失概率", "%"))
+            ok = (
+                got is not None
+                and got["bucket"] == exp_bucket
+                and got["tier"] == exp_tier
+                and bool(got["reasons"])
+                and bool(got["recommended_action"])
+                and no_fake_prob
+            )
+        out.append(
+            EvalResult(
+                "priority_and_hold",
+                f"prio_{name}",
+                ok,
+                f"got={None if got is None else (got['bucket'], got['tier'])} exp={(exp_bucket, exp_tier)}",
+                round((time.perf_counter() - started) * 1000, 4),
+            )
+        )
+
+    # Ordering case 19: Deterministic priority sort order (Tier 1 overdue < Tier 1 soon < Tier 2)
+    started = time.perf_counter()
+    c_t2 = classify_priority_item(
+        task_id=101,
+        due="2026-12-01",
+        eligibility=eligible_stub,
+        deal_info=None,
+        reply={"id": 1, "type": "interested", "label": "有兴趣", "recorded_on": TODAY},
+        today=TODAY,
+    )
+    c_t1_soon = classify_priority_item(
+        task_id=102,
+        due=TODAY,
+        eligibility=eligible_stub,
+        deal_info={"stage": 2, "expected": "2026-12-20"},
+        reply=None,
+        today=TODAY,
+    )
+    c_t1_late = classify_priority_item(
+        task_id=103,
+        due=TODAY,
+        eligibility=eligible_stub,
+        deal_info={"stage": 3, "expected": "2026-12-12"},
+        reply=None,
+        today=TODAY,
+    )
+    assert c_t2 and c_t1_soon and c_t1_late
+    prio_rows = [
+        {"id": 101, "k": c_t2["_sort_key"]},
+        {"id": 102, "k": c_t1_soon["_sort_key"]},
+        {"id": 103, "k": c_t1_late["_sort_key"]},
+    ]
+    ordered_prio = [x["id"] for x in sorted(prio_rows, key=lambda r: r["k"])]
+    out.append(
+        EvalResult(
+            "priority_and_hold",
+            "prio_deterministic_tier_order",
+            ordered_prio == [103, 102, 101],
+            f"ordered={ordered_prio}",
+            round((time.perf_counter() - started) * 1000, 4),
+        )
+    )
+
+    # Ordering case 20: Normal tasks order by overdue days desc, then task_id asc
+    started = time.perf_counter()
+    n1 = classify_priority_item(
+        task_id=205, due="2026-12-10", eligibility=eligible_stub, deal_info=None, reply=None, today=TODAY
+    )
+    n2 = classify_priority_item(
+        task_id=201, due="2026-12-10", eligibility=eligible_stub, deal_info=None, reply=None, today=TODAY
+    )
+    n3 = classify_priority_item(
+        task_id=202, due="2026-12-05", eligibility=eligible_stub, deal_info=None, reply=None, today=TODAY
+    )
+    assert n1 and n2 and n3
+    normal_rows = [
+        {"id": 205, "k": n1["_sort_key"]},
+        {"id": 201, "k": n2["_sort_key"]},
+        {"id": 202, "k": n3["_sort_key"]},
+    ]
+    ordered_normal = [x["id"] for x in sorted(normal_rows, key=lambda r: r["k"])]
+    out.append(
+        EvalResult(
+            "priority_and_hold",
+            "prio_normal_overdue_then_id_asc",
+            ordered_normal == [202, 201, 205],
+            f"ordered={ordered_normal}",
+            round((time.perf_counter() - started) * 1000, 4),
+        )
+    )
+
+    return out
+
+
 def _source_coverage_gate() -> dict[str, Any]:
     cards: list[dict[str, Any]] = []
     for left, right in _conflict_cards():
@@ -643,6 +1049,7 @@ def run_evals() -> dict[str, Any]:
         *_eval_missing_info(),
         *_eval_knowledge_conflict(),
         *_eval_unsubscribe_and_injection(),
+        *_eval_priority_and_hold(),
     ]
     total = len(results)
     passed = sum(1 for r in results if r.passed)
@@ -711,6 +1118,7 @@ def run_evals() -> dict[str, Any]:
             "intent_permissions": sorted(INTENTS),
             "retained_legacy_cases": 32,
             "added_synthetic_cases": 120,
+            "iteration3_priority_hold_cases": 36,
             "generated_at": utc_now().isoformat(timespec="seconds"),
             "fixed_fixtures": True,
         },

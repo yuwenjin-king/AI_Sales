@@ -32,6 +32,7 @@ from ai_sales.db.tables import (
     workspace,
 )
 from ai_sales.services.ai.assistant import local_draft
+from ai_sales.services.ai.eligibility import ELIGIBLE, evaluate_customers_eligibility
 from ai_sales.services.common import FIELDS, cite, invalidate_customer_contacts
 from ai_sales.services.compliance import record_unsubscribe
 from ai_sales.services.workbench import capture_snapshot
@@ -134,9 +135,19 @@ def scan(
     if not ws_row:
         return 0
     default_agent = dict(ws_row)
+    candidate_dicts = [dict(c_row) for c_row in due_customers]
+    eligibilities, _deals, _replies = evaluate_customers_eligibility(
+        conn,
+        tenant_id,
+        candidate_dicts,
+        default_agent.get("timezone"),
+        today=today,
+    )
     count = 0
-    for c_row in due_customers:
-        c_dict: dict[str, Any] = dict(c_row)
+    for c_dict in candidate_dicts:
+        elig = eligibilities.get(int(c_dict["id"]))
+        if not elig or elig["status"] != ELIGIBLE:
+            continue
         program = plan(conn, default_agent, c_dict)
         subject, body, topic, step = local_draft(c_dict, name or owner, program[0][2])
         body, art, steps = assemble(conn, tenant_id, c_dict["note"], body, program, "本地规则")

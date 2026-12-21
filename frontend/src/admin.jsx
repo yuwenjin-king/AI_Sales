@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   useApp,
   Field,
@@ -8,6 +8,7 @@ import {
   Stats,
   roles,
   Empty,
+  fetchJson,
 } from "./common";
 export function Knowledge() {
   const { page: p, admin } = useApp();
@@ -163,8 +164,62 @@ export function Team() {
 }
 export function Platform() {
   const { page: p, data } = useApp();
+  const [mon, setMon] = useState(null);
+  useEffect(() => {
+    fetchJson("monitoring/status").then(setMon).catch(() => {});
+  }, [data]);
   return (
     <>
+      {mon && (
+        <section>
+          <div className="line">
+            <h2>系统运行监控与告警（{mon.status}）</h2>
+            <small>检查时间：{mon.checked_at}</small>
+          </div>
+          <Stats
+            items={{
+              "Worker 心跳延迟(秒)":
+                mon.metrics.worker_heartbeat_age_seconds ?? "无心跳",
+              "排队邮件 / 积压(秒)": `${mon.metrics.queued_deliveries} / ${mon.metrics.queue_backlog_age_seconds}s`,
+              "待核对 unknown 投递": mon.metrics.unknown_deliveries,
+              "LLM 待结算预占": mon.metrics.llm_pending_reservations,
+            }}
+          />
+          {mon.alerts.length > 0 ? (
+            mon.alerts.map((a) => (
+              <article
+                key={a.code}
+                className={a.severity === "critical" ? "warning" : ""}
+              >
+                <strong>[{a.severity.toUpperCase()}]</strong> {a.message}
+              </article>
+            ))
+          ) : (
+            <p>所有关键运行指标正常，当前无告警。</p>
+          )}
+          <Form
+            path="platform/outbound-pause"
+            warning="全局紧急暂停将立即拦截所有租户的真实邮件发送，确认执行？"
+          >
+            <label>
+              <input
+                name="paused"
+                type="checkbox"
+                defaultChecked={!!mon.metrics.global_outbound_paused}
+              />{" "}
+              全局紧急暂停真实邮件发送
+            </label>
+            <Field
+              name="reason"
+              label="操作原因"
+              optional={!mon.metrics.global_outbound_paused}
+              value={mon.metrics.global_outbound_pause_reason}
+              maxLength={200}
+            />
+            <button>更新全局外发开关</button>
+          </Form>
+        </section>
+      )}
       {p.rows.map((w) => (
         <details key={w.id}>
           <summary>

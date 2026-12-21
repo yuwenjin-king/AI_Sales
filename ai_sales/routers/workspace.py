@@ -50,6 +50,7 @@ from ai_sales.schemas import (
     FeedbackResponse,
     WorkbenchMetricsResponse,
 )
+from ai_sales.services.ai.eligibility import evaluate_customer_eligibility
 from ai_sales.services.ai.gateway import models
 from ai_sales.services.ai.policy import INTENTS
 from ai_sales.services.audit import record_audit_ctx
@@ -69,6 +70,7 @@ from ai_sales.services.crm import (
 )
 from ai_sales.services.delivery import enqueue
 from ai_sales.services.integrations import enqueue_event
+from ai_sales.services.outbound import check_outbound_preflight
 from ai_sales.services.workbench import (
     capture_snapshot,
     draft_diff,
@@ -729,14 +731,37 @@ def approve_task(
             raise NotFoundError()
         if row["state"] != "pending" or row["version"] != expected_version:
             raise ConflictError("任务已变更，请返回工作台刷新")
-        if ctx.flow["live"] and (
-            not ctx.sender
-            or form_str(form, "sender", default="") != ctx.sender
-            or not valid_address(row["email"])
-            or "\r" in subject
-            or "\n" in subject
-        ):
-            raise BadRequestError("请核对发件账号、收件地址与主题")
+        elig = evaluate_customer_eligibility(
+            conn,
+            ctx.tenant,
+            int(row["cid"]),
+            ctx.timezone,
+            contact_row={"email": row["email"], "blocked": 0},
+        )
+        if elig["unsubscribed"]:
+            raise ConflictError("客户已退订或标记拒收，无法批准外发")
+        if elig["deal_closed"]:
+            raise ConflictError("客户商机已结单，无法批准外发")
+        if elig["code"] == "delivery_unknown":
+            raise ConflictError("该客户存在状态未知的投递记录，请先在发件箱核实后再批准")
+        if ctx.flow["live"]:
+            if (
+                not ctx.sender
+                or form_str(form, "sender", default="") != ctx.sender
+                or not valid_address(row["email"])
+                or "\r" in subject
+                or "\n" in subject
+            ):
+                raise BadRequestError("请核对发件账号、收件地址与主题")
+            allowed, block_reason, _meta = check_outbound_preflight(
+                conn,
+                ctx.tenant,
+                str(row["email"]),
+                ctx.timezone,
+                settings=ctx.settings,
+            )
+            if not allowed:
+                raise ConflictError(block_reason)
         new_version = int(row["version"]) + int((subject, body) != (row["subject"], row["body"]))
         channel = "email"
         sender = ctx.sender if ctx.flow["live"] else ""

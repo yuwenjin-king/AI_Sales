@@ -40,6 +40,30 @@ export function Dashboard() {
           期间批准: Object.values(p.trend).reduce((a, b) => a + b, 0),
         }}
       />
+      {p.cockpit && (
+        <section>
+          <div className="line">
+            <h2>智能驾驶舱 · 风险与高优汇总</h2>
+            <small>
+              统计范围：
+              {p.cockpit.scope === "team"
+                ? `所属团队（${p.cockpit.team}）`
+                : p.cockpit.scope === "tenant"
+                  ? "全企业"
+                  : "本人负责"}
+              （仅聚合统计，不含客户邮件正文）
+            </small>
+          </div>
+          <Stats
+            items={{
+              高优未处理: p.cockpit.high_priority_unhandled,
+              超期预计签约商机: p.cockpit.overdue_expected_deals,
+              等待复查客户: p.cockpit.waiting_review,
+              "待核对 unknown 投递": p.cockpit.unknown_deliveries,
+            }}
+          />
+        </section>
+      )}
       <div className="cols">
         <section>
           <h2>每日审批量</h2>
@@ -84,8 +108,16 @@ export function Dashboard() {
       <section>
         <h2>跟进负荷</h2>
         <Table
-          headers={["负责人", "客户", "待审批", "逾期"]}
-          rows={p.summary.map((r) => [r.name, r.total, r.pending, r.overdue])}
+          headers={["负责人", "客户", "待审批", "高优未处理", "逾期", "等待复查", "待核对投递"]}
+          rows={p.summary.map((r) => [
+            r.name,
+            r.total,
+            r.pending,
+            r.high_priority ?? 0,
+            r.overdue,
+            r.waiting_review ?? 0,
+            r.unknown_deliveries ?? 0,
+          ])}
         />
       </section>
     </>

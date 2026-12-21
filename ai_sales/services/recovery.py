@@ -45,6 +45,8 @@ CRITICAL_TABLES: tuple[str, ...] = (
     "agent_run",
     "agent_feedback",
     "draft_snapshot",
+    "outbound_policy",
+    "outbound_quota",
 )
 
 

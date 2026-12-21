@@ -736,7 +736,7 @@ def test_prompt_and_model_config_rollback(client, monkeypatch):
 def test_eval_suite_report_gates_cli_and_route(client):
     report = run_evals()
     assert report["ok"] is True and report["failures"] == []
-    assert report["total"] == 152 and report["passed"] == 152 and report["pass_rate"] == 1.0
+    assert report["total"] == 188 and report["passed"] == 188 and report["pass_rate"] == 1.0
     suites = report["suites"]
     for name in (
         "first_touch",
@@ -774,7 +774,8 @@ def test_eval_suite_report_gates_cli_and_route(client):
     assert comparison["status"] == "fixture_only_external_not_run"
     assert comparison["manifest"]["retained_legacy_cases"] == 32
     assert comparison["manifest"]["added_synthetic_cases"] == 120
-    assert comparison["manifest"]["dataset_version"] == "iteration2-120-v1"
+    assert comparison["manifest"]["dataset_version"] == "iteration3-188-v1"
+    assert comparison["manifest"]["iteration3_priority_hold_cases"] == 36
     assert comparison["models"]["local_rules_fixture"]["status"] == "completed_fixture_only"
     for model in ("qwen3.8-omni-flash", "deepseek-v4.1-flash-1017"):
         entry = comparison["models"][model]
@@ -787,7 +788,7 @@ def test_eval_suite_report_gates_cli_and_route(client):
     cli = runner.invoke(build_cli(), ["eval", "--json-output"])
     assert cli.exit_code == 0, cli.output
     parsed = json.loads(cli.output)
-    assert parsed["ok"] is True and parsed["total"] == 152
+    assert parsed["ok"] is True and parsed["total"] == 188
 
     register(client)
     add_member(client, "sales", "sales@example.org")
@@ -795,7 +796,7 @@ def test_eval_suite_report_gates_cli_and_route(client):
     api = client.get("/api/v1/evals/report")
     assert api.status_code == 200
     body = api.json()
-    assert body["report"]["total"] == 152 and body["comparison"] == body["report"]["comparison"]
+    assert body["report"]["total"] == 188 and body["comparison"] == body["report"]["comparison"]
     assert body["release_gates"]["technical_ok"] is True
     sales = sibling(client)
     login(sales, "sales@example.org")

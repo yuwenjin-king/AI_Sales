@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import smtplib
+import socket
 import ssl
 import threading
+import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import make_msgid
@@ -31,6 +33,14 @@ from ai_sales.services.common import approval_content_digest, digest_text
 from ai_sales.services.compliance import build_unsubscribe_headers, is_unsubscribed
 from ai_sales.services.crm import scan
 from ai_sales.services.integrations import deliver_pending_webhooks
+from ai_sales.services.monitoring import record_worker_heartbeat
+from ai_sales.services.outbound import (
+    get_outbound_policy,
+    is_global_outbound_paused,
+    recipient_allowed,
+    release_daily_quota,
+    reserve_daily_quota,
+)
 
 log = logging.getLogger("sales.worker")
 POLL_SECONDS = 30
@@ -220,12 +230,14 @@ def dispatch(
     *,
     settings: Settings | None = None,
     secret: bytes | str = b"",
+    now: datetime | None = None,
 ) -> bool:
-    """Claim one queued delivery, re-validate tenant/user/compliance invariants, and send via SMTP."""
+    """Claim one queued delivery, re-validate tenant/user/compliance/quota invariants, and send via SMTP."""
+    cfg = settings or load_settings()
 
     def _claim(conn: Connection) -> tuple[dict[str, Any] | None, bool]:
         with bypass_rls(conn):
-            now_utc = utc_now()
+            now_utc = now if now is not None else utc_now()
             conn.execute(
                 update(delivery)
                 .where(
@@ -327,6 +339,10 @@ def dispatch(
                     subscription.c.paused == 1,
                 )
             ).first()
+            global_paused, global_pause_reason = is_global_outbound_paused(conn, settings=cfg)
+            policy = get_outbound_policy(
+                conn, tenant_id, default_limit=cfg.outbound_default_daily_limit
+            )
             valid_binding = (
                 row_dict["message_id"] is not None
                 and row_dict["invalidated_at"] is None
@@ -368,14 +384,59 @@ def dispatch(
             ):
                 finish(conn, row_dict, "cancelled", now_utc, resolution="发送前复核未通过")
                 return None, True
+            if global_paused:
+                finish(
+                    conn,
+                    row_dict,
+                    "cancelled",
+                    now_utc,
+                    resolution=f"全局紧急暂停拦截：{global_pause_reason}",
+                )
+                return None, True
+            if policy["emergency_paused"]:
+                reason = policy["pause_reason"] or "企业管理员已紧急暂停外发"
+                finish(conn, row_dict, "cancelled", now_utc, resolution=f"企业紧急暂停拦截：{reason}")
+                return None, True
+            if not recipient_allowed(str(row_dict["delivery_recipient"]), policy):
+                finish(
+                    conn,
+                    row_dict,
+                    "cancelled",
+                    now_utc,
+                    resolution="收件人不在真实发信白名单内，已拦截",
+                )
+                return None, True
+
+            reserved, quota_day, _used = reserve_daily_quota(
+                conn,
+                tenant_id,
+                row_dict["timezone"],
+                daily_limit=int(policy["daily_limit"]),
+                now_utc=now_utc,
+            )
+            if not reserved:
+                finish(
+                    conn,
+                    row_dict,
+                    "cancelled",
+                    now_utc,
+                    resolution=f"已达到当日外发上限（{policy['daily_limit']} 封），拦截发送",
+                )
+                return None, True
+
             if not finish(conn, row_dict, "sending", now_utc):
+                release_daily_quota(conn, tenant_id, quota_day)
                 return None, True
             row_dict["status"] = "sending"
+            row_dict["_quota_day"] = quota_day
             return row_dict, True
 
     def _finalize(conn: Connection, row_dict: dict[str, Any], status: str) -> None:
         with bypass_rls(conn):
-            finish(conn, row_dict, status, utc_now())
+            final_stamp = now if now is not None else utc_now()
+            finish(conn, row_dict, status, final_stamp)
+            if status == "failed" and row_dict.get("_quota_day"):
+                release_daily_quota(conn, int(row_dict["tenant_id"]), str(row_dict["_quota_day"]))
 
     if isinstance(engine_or_conn, Engine):
         with engine_or_conn.begin() as conn:
@@ -417,21 +478,47 @@ def tick(
     settings: Settings,
     secret: bytes | str,
     stop: threading.Event | None = None,
+    *,
+    worker_id: str | None = None,
 ) -> None:
-    """Run one scheduler pass: daily scans, queued emails, and due webhook deliveries."""
+    """Run one scheduler pass: daily scans, queued emails, webhook deliveries, and heartbeat."""
+    started = time.monotonic()
+    resolved_worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
+    processed_emails = 0
+    processed_webhooks = 0
+    status = "ok"
+    detail = ""
     try:
         schedule(engine)
         for _ in range(20):
             if (stop and stop.is_set()) or not dispatch(engine, settings=settings, secret=secret):
                 break
+            processed_emails += 1
         webhook_key_list = master_keys(settings) or (
             [secret.encode("utf-8") if isinstance(secret, str) else secret]
             if secret
             else [b"dev-webhook-key"]
         )
-        deliver_pending_webhooks(engine, webhook_key_list)
-    except Exception:
+        processed_webhooks = int(deliver_pending_webhooks(engine, webhook_key_list) or 0)
+    except Exception as exc:
+        status = "error"
+        detail = str(exc)[:200]
         log.exception("后台任务异常")
+    finally:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        try:
+            with engine.begin() as conn:
+                record_worker_heartbeat(
+                    conn,
+                    resolved_worker_id,
+                    tick_ms=elapsed_ms,
+                    processed_emails=processed_emails,
+                    processed_webhooks=processed_webhooks,
+                    status=status,
+                    detail=detail,
+                )
+        except Exception:
+            log.exception("写入 Worker 心跳失败")
 
 
 def run_worker(

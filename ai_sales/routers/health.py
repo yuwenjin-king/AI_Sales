@@ -99,5 +99,12 @@ def prometheus_metrics(
             token = authorization[7:].strip()
         if not token or not hmac.compare_digest(token, expected):
             raise ForbiddenError("无效的监控抓取凭据")
+    try:
+        from ai_sales.services.monitoring import collect_monitoring_status
+
+        with request.app.state.engine.connect() as conn:
+            collect_monitoring_status(conn)
+    except Exception:
+        pass
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)

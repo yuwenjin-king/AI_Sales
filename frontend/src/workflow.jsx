@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useApp, Form, Field, Empty, Table } from "./common";
+import React, { useEffect, useState } from "react";
+import { useApp, Form, Field, Empty, Table, fetchJson } from "./common";
 const steps = {
   draft: "生成跟进正文",
   knowledge: "引用产品知识",
@@ -277,6 +277,13 @@ export function Executions() {
 export function Workflow() {
   const { page, data: d, admin } = useApp(),
     f = d.flow;
+  const [policyData, setPolicyData] = useState(null);
+  useEffect(() => {
+    if (!admin) return;
+    fetchJson("outbound-policy").then(setPolicyData).catch(() => {});
+  }, [admin, d]);
+  const pol = policyData?.policy;
+  const usage = policyData?.usage;
   return (
     <>
       <section>
@@ -290,7 +297,7 @@ export function Workflow() {
             : f.scheduled
               ? "每日 " + f.at_time
               : "手动扫描"}
-          　·　北京时区　·　{f.gap} 天回访
+          　·　{d.timezone || "Asia/Shanghai"}　·　{f.gap} 天回访
         </p>
         {admin && (
           <Form
@@ -333,6 +340,68 @@ export function Workflow() {
           </Form>
         )}
       </section>
+      {admin && pol && (
+        <section>
+          <h2>真实邮件发送控制（单租户配额、白名单与紧急暂停）</h2>
+          {policyData.global_paused && (
+            <article className="warning">
+              平台全局紧急暂停生效中：{policyData.global_pause_reason}
+            </article>
+          )}
+          <p>
+            今日已占用配额（{usage?.day} · {usage?.timezone}）：
+            <strong>
+              {usage?.used_today} / {usage?.daily_limit}
+            </strong>{" "}
+            封 · 剩余 {usage?.remaining_today} 封
+          </p>
+          <Form
+            path="outbound-policy"
+            warning="修改外发控制策略将使旧版排队邮件按新策略复核或拦截。确定保存？"
+          >
+            <Field
+              name="daily_limit"
+              type="number"
+              min="0"
+              max="10000"
+              value={pol.daily_limit}
+              label="单日真实发信上限（默认 20 封）"
+            />
+            <Field
+              name="whitelist"
+              type="textarea"
+              optional
+              value={pol.whitelist}
+              label="收件人白名单（每行一个完整邮箱或 @域名，留空则不限制）"
+              placeholder="pilot@example.com&#10;@partner.example.org"
+            />
+            <label>
+              <input
+                name="whitelist_enforced"
+                type="checkbox"
+                defaultChecked={!!pol.whitelist_enforced}
+              />{" "}
+              严格强制启用收件人白名单（未在名单内一律拦截）
+            </label>
+            <label>
+              <input
+                name="emergency_paused"
+                type="checkbox"
+                defaultChecked={!!pol.emergency_paused}
+              />{" "}
+              启用本企业紧急暂停（立即拦截所有真实邮件外发）
+            </label>
+            <Field
+              name="pause_reason"
+              optional
+              maxLength={200}
+              value={pol.pause_reason}
+              label="暂停原因说明"
+            />
+            <button>保存外发控制策略</button>
+          </Form>
+        </section>
+      )}
       {admin && (
         <section>
           <h2>最近定时扫描</h2>

@@ -20,13 +20,14 @@ from ai_sales.core.context import (
     form_str,
     get_ctx,
     get_subscription,
+    require_admin_or_operator,
     require_csrf,
     require_operator,
     require_roles,
     require_sales_member,
 )
 from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
-from ai_sales.core.responses import pagination_meta, present, redirect_or_json
+from ai_sales.core.responses import pagination_meta, present, redirect_or_json, serialize
 from ai_sales.core.session import flash
 from ai_sales.core.time import (
     day_bounds_utc,
@@ -44,6 +45,7 @@ from ai_sales.db.tables import (
     branch_rule,
     citation,
     customer,
+    deal,
     delivery,
     flow,
     insight,
@@ -59,7 +61,9 @@ from ai_sales.db.tables import (
 )
 from ai_sales.schemas import ProgramResponse
 from ai_sales.services.ai.assistant import generate
+from ai_sales.services.ai.eligibility import evaluate_customers_eligibility
 from ai_sales.services.ai.gateway import models
+from ai_sales.services.ai.priority import classify_priority_item, count_deferred_customers
 from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import (
     CONDITIONS,
@@ -69,6 +73,14 @@ from ai_sales.services.common import (
     invalidate_workspace,
 )
 from ai_sales.services.delivery import finish
+from ai_sales.services.monitoring import collect_monitoring_status
+from ai_sales.services.outbound import (
+    current_daily_usage,
+    get_outbound_policy,
+    is_global_outbound_paused,
+    save_outbound_policy,
+    set_global_outbound_pause,
+)
 from ai_sales.services.workbench import capture_snapshot, rollback_agent_config
 from ai_sales.services.workflow import (
     assemble,
@@ -722,14 +734,158 @@ def dashboard(
         st = str(ev["status"])
         statuses[st] = statuses.get(st, 0) + 1
 
+    # --- T08 Sales Manager Intelligent Cockpit (aggregates only; zero email content) ---
+    today_str = today.isoformat()
+    pending_rows = (
+        ctx.conn.execute(
+            select(
+                task.c.id.label("task_id"),
+                customer.c.id.label("customer_id"),
+                customer.c.owner,
+                customer.c.email,
+                customer.c.due,
+                customer.c.blocked,
+            )
+            .select_from(
+                base_join.join(
+                    task,
+                    and_(
+                        task.c.tenant_id == customer.c.tenant_id,
+                        task.c.customer_id == customer.c.id,
+                        task.c.state == "pending",
+                    ),
+                )
+            )
+            .where(*scope_conds)
+            .order_by(task.c.id.asc())
+        )
+        .mappings()
+        .all()
+    )
+    pending_list = [dict(r) for r in pending_rows]
+    eligibilities, latest_deals, latest_replies = evaluate_customers_eligibility(
+        ctx.conn,
+        ctx.tenant,
+        [
+            {"id": int(r["customer_id"]), "email": r["email"], "blocked": r["blocked"]}
+            for r in pending_list
+        ],
+        ctx.timezone,
+        today=today_str,
+    )
+    high_priority_by_owner: dict[str, int] = {}
+    waiting_review_cids: set[int] = set()
+    waiting_review_by_owner: dict[str, set[int]] = {}
+    high_priority_unhandled = 0
+    for prow in pending_list:
+        cid = int(prow["customer_id"])
+        owner_key = str(prow["owner"])
+        elig = eligibilities[cid]
+        classified = classify_priority_item(
+            task_id=int(prow["task_id"]),
+            due=prow["due"],
+            eligibility=elig,
+            deal_info=latest_deals.get(cid),
+            reply=latest_replies.get(cid),
+            today=today_str,
+        )
+        if classified and classified["bucket"] == "priority":
+            high_priority_unhandled += 1
+            high_priority_by_owner[owner_key] = high_priority_by_owner.get(owner_key, 0) + 1
+        if elig["code"] == "feedback_wait":
+            waiting_review_cids.add(cid)
+            waiting_review_by_owner.setdefault(owner_key, set()).add(cid)
+
+    # Also include confirmed deferred customers (no pending task, due > today, review_on > today).
+    scoped_owners = [str(r["owner"]) for r in summary]
+    if ctx.role == "admin":
+        _def_count, deferred_list = count_deferred_customers(
+            ctx.conn, ctx.tenant, tz_name=ctx.timezone, today=today_str, limit=10_000
+        )
+    elif ctx.role == "manager":
+        _def_count, deferred_list = count_deferred_customers(
+            ctx.conn, ctx.tenant, owners=scoped_owners, tz_name=ctx.timezone, today=today_str, limit=10_000
+        )
+    else:
+        _def_count, deferred_list = count_deferred_customers(
+            ctx.conn, ctx.tenant, owner=ctx.owner, tz_name=ctx.timezone, today=today_str, limit=10_000
+        )
+    deferred_cid_set = {int(item["customer_id"]) for item in deferred_list}
+    if deferred_cid_set:
+        owner_rows = (
+            ctx.conn.execute(
+                select(customer.c.id, customer.c.owner).where(
+                    customer.c.tenant_id == ctx.tenant,
+                    customer.c.id.in_(deferred_cid_set),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for orow in owner_rows:
+            cid = int(orow["id"])
+            waiting_review_cids.add(cid)
+            waiting_review_by_owner.setdefault(str(orow["owner"]), set()).add(cid)
+
+    overdue_expected_deals = int(
+        ctx.conn.execute(
+            select(func.count())
+            .select_from(
+                base_join.join(
+                    deal,
+                    and_(deal.c.tenant_id == customer.c.tenant_id, deal.c.customer_id == customer.c.id),
+                )
+            )
+            .where(*scope_conds, deal.c.stage < 4, deal.c.expected < today_str)
+        ).scalar()
+        or 0
+    )
+
+    unknown_rows = (
+        ctx.conn.execute(
+            select(customer.c.owner, func.count().label("cnt"))
+            .select_from(
+                base_join.join(
+                    task,
+                    and_(task.c.tenant_id == customer.c.tenant_id, task.c.customer_id == customer.c.id),
+                ).join(delivery, delivery.c.task_id == task.c.id)
+            )
+            .where(*scope_conds, delivery.c.status == "unknown")
+            .group_by(customer.c.owner)
+        )
+        .mappings()
+        .all()
+    )
+    unknown_by_owner = {str(r["owner"]): int(r["cnt"]) for r in unknown_rows}
+    unknown_deliveries = sum(unknown_by_owner.values())
+
+    enriched_summary = [
+        {
+            **dict(r),
+            "high_priority": high_priority_by_owner.get(str(r["owner"]), 0),
+            "waiting_review": len(waiting_review_by_owner.get(str(r["owner"]), set())),
+            "unknown_deliveries": unknown_by_owner.get(str(r["owner"]), 0),
+        }
+        for r in summary
+    ]
+    cockpit = {
+        "scope": "team" if ctx.role == "manager" else ("tenant" if ctx.role == "admin" else "own"),
+        "team": ctx.user["team"] if ctx.role == "manager" and ctx.user else "",
+        "high_priority_unhandled": high_priority_unhandled,
+        "overdue_expected_deals": overdue_expected_deals,
+        "waiting_review": len(waiting_review_cids),
+        "unknown_deliveries": unknown_deliveries,
+    }
+
     return present(
         ctx,
         "dashboard.html",
         days=days,
         trend=trend,
-        summary=summary,
+        summary=enriched_summary,
         statuses=statuses,
         peak=max(1, max(trend.values())),
+        cockpit=cockpit,
     )
 
 
@@ -852,3 +1008,120 @@ def platform_post(
         )
     flash(ctx.request, "企业设置已保存，操作已记录。")
     return redirect_or_json(ctx, "/platform")
+
+
+# --- T05 Enterprise Outbound Delivery Controls -------------------------------
+
+
+@router.get("/api/v1/outbound-policy")
+def outbound_policy_get(ctx: RequestContext = Depends(require_roles("admin"))):
+    policy = get_outbound_policy(
+        ctx.conn, ctx.tenant, default_limit=ctx.settings.outbound_default_daily_limit
+    )
+    day, used = current_daily_usage(ctx.conn, ctx.tenant, ctx.timezone)
+    global_paused, global_reason = is_global_outbound_paused(ctx.conn, settings=ctx.settings)
+    return serialize(
+        {
+            "policy": policy,
+            "usage": {
+                "day": day,
+                "timezone": ctx.timezone,
+                "used_today": used,
+                "daily_limit": policy["daily_limit"],
+                "remaining_today": max(0, int(policy["daily_limit"]) - used),
+            },
+            "sender": ctx.sender,
+            "live": bool(ctx.flow["live"]),
+            "global_paused": global_paused,
+            "global_pause_reason": global_reason,
+        }
+    )
+
+
+def _form_flag(form: FormData, key: str) -> bool:
+    raw = form_str(form, key, default="").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+@router.post("/api/v1/outbound-policy")
+def outbound_policy_post(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    daily_limit = form_int(form, "daily_limit")
+    if daily_limit is None:
+        daily_limit = ctx.settings.outbound_default_daily_limit
+    whitelist = form_str(form, "whitelist", default="", strip=False)
+    whitelist_enforced = _form_flag(form, "whitelist_enforced")
+    emergency_paused = _form_flag(form, "emergency_paused")
+    pause_reason = form_str(form, "pause_reason", default="")
+    try:
+        with ctx.write_tx() as conn:
+            saved = save_outbound_policy(
+                conn,
+                ctx.tenant,
+                daily_limit=daily_limit,
+                whitelist=whitelist,
+                whitelist_enforced=whitelist_enforced,
+                emergency_paused=emergency_paused,
+                pause_reason=pause_reason,
+                actor=ctx.owner,
+            )
+            invalidate_workspace(conn, ctx.tenant)
+            record_audit_ctx(
+                ctx,
+                conn,
+                "outbound_policy_update",
+                resource=f"workspace:{ctx.tenant}",
+                detail=(
+                    f"daily_limit={saved['daily_limit']} "
+                    f"whitelist_rules={len(saved['whitelist_entries'])} "
+                    f"enforced={int(saved['whitelist_enforced'])} "
+                    f"paused={int(saved['emergency_paused'])}"
+                ),
+            )
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+    return serialize({"policy": saved, "message": "企业外发策略已保存，旧版待发队列已按新策略复核。"})
+
+
+@router.post("/api/v1/platform/outbound-pause")
+def platform_outbound_pause(
+    ctx: RequestContext = Depends(require_operator),
+    form: FormData = Depends(require_csrf),
+):
+    paused = _form_flag(form, "paused")
+    reason = form_str(form, "reason", default="")
+    if paused and not reason:
+        raise BadRequestError("启用全局紧急暂停必须填写原因")
+    with ctx.global_tx() as conn:
+        state = set_global_outbound_pause(
+            conn,
+            paused=paused,
+            reason=reason,
+            actor=ctx.owner,
+        )
+        record_audit_ctx(
+            ctx,
+            conn,
+            "platform_outbound_pause",
+            resource="platform:outbound",
+            detail=f"paused={int(paused)} reason={reason}",
+        )
+    return serialize(
+        {
+            "state": state,
+            "message": "已启用全局真实邮件紧急暂停，所有排队外发将被拦截。"
+            if paused
+            else "已解除全局真实邮件紧急暂停。",
+        }
+    )
+
+
+# --- T06 Runtime Monitoring & Alerting ---------------------------------------
+
+
+@router.get("/api/v1/monitoring/status")
+def monitoring_status(ctx: RequestContext = Depends(require_admin_or_operator)):
+    """System health, worker heartbeat, queue backlog, unknown delivery, and LLM reservation alerts."""
+    return serialize(collect_monitoring_status(ctx.conn, tz_name=ctx.timezone))

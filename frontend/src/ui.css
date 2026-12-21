@@ -706,6 +706,125 @@ section {
   background: var(--brand-soft);
 }
 
+.bucket-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.queue .bucket-tab {
+  width: auto;
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.queue .bucket-tab.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.queue .batch-bar button {
+  width: auto;
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.queue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.queue-row:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+}
+
+.queue-row input[type="checkbox"] {
+  margin-top: 4px;
+  flex: none;
+}
+
+.queue .queue-pick {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+}
+
+.queue .queue-pick:not(:disabled):hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.prio-high {
+  background: #fef2f2;
+  color: #b91c1c;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.prio-hold {
+  background: #fefce8;
+  color: #a16207;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.queue-reason {
+  color: var(--text-secondary);
+}
+
+.queue-action {
+  color: var(--brand);
+  margin-top: 2px;
+}
+
+.desk-main {
+  min-width: 0;
+}
+
+.batch-panel {
+  border-color: var(--brand-border);
+}
+
+.batch-items {
+  max-height: 360px;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+
 .queue button p {
   font-size: 12.5px;
   margin: 4px 0;

@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     public_base_url: str = Field(default="http://127.0.0.1:5088")
     unsubscribe_mailto: str = Field(default="")
     bounce_webhook_secret: str = Field(default="")
+    outbound_emergency_stop: bool = Field(default=False)
+    outbound_default_daily_limit: int = Field(default=20, ge=0, le=10000)
 
     @field_validator("demo", "cookie_secure", "openapi_enabled", "inline_worker", mode="before")
     @classmethod

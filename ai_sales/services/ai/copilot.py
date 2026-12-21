@@ -11,11 +11,11 @@ from functools import lru_cache
 from typing import Any
 
 import requests
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 from sqlalchemy.engine import Connection
 
 from ai_sales.core.context import RequestContext
-from ai_sales.core.time import day_bounds_utc, format_local, today_iso
+from ai_sales.core.time import format_local, today_iso
 from ai_sales.db.tables import (
     article,
     client_memory,
@@ -26,12 +26,12 @@ from ai_sales.db.tables import (
     portrait,
     task,
 )
+from ai_sales.services.ai.eligibility import evaluate_customer_eligibility
 from ai_sales.services.ai.evidence import detect_conflicts, evidence_card, source_coverage
 from ai_sales.services.ai.followup import latest_reply
 from ai_sales.services.ai.gateway import invoke as gateway_invoke
 from ai_sales.services.ai.policy import INTENTS, PRICE, QUESTION_TOPICS, TOOLS
 from ai_sales.services.common import STAGES
-from ai_sales.services.compliance import is_unsubscribed
 
 MODEL_ERRORS = (ValueError, KeyError, IndexError, TypeError, requests.RequestException)
 
@@ -233,43 +233,7 @@ def context_for(conn: Connection, tenant_id: int, cid: int, tz_name: str | None 
         .first()
     )
     today = today_iso(tz_name)
-    start_utc, end_utc = day_bounds_utc(today, tz_name)
-    # Timezone-aware index-friendly check, independent of model's tool selection.
-    deliv_row = (
-        conn.execute(
-            select(delivery.c.status)
-            .select_from(task.join(delivery, delivery.c.task_id == task.c.id))
-            .where(
-                task.c.tenant_id == tenant_id,
-                task.c.customer_id == cid,
-                or_(
-                    delivery.c.status.in_(["queued", "sending", "unknown"]),
-                    and_(
-                        delivery.c.status == "accepted",
-                        delivery.c.updated >= start_utc,
-                        delivery.c.updated < end_utc,
-                    ),
-                ),
-            )
-            .order_by(delivery.c.updated.desc())
-            .limit(1)
-        )
-        .mappings()
-        .first()
-    )
-    hold = ""
-    if deliv_row:
-        hold = (
-            "今天已有邮件被渠道受理，建议暂缓重复联系。"
-            if deliv_row["status"] == "accepted"
-            else "上一封邮件仍在发送或状态待核对，建议暂缓联系。"
-        )
     reply = latest_reply(conn, tenant_id, cid, tz_name)
-    review_on = reply["review_on"] if reply else None
-    if hold or not review_on or review_on <= today:
-        review_on = None
-    elif reply:
-        hold = f"客户反馈「{reply['label']}」，建议 {review_on} 再评估，暂不生成外联问句。"
     contact_row = (
         conn.execute(
             select(customer.c.email, customer.c.blocked).where(
@@ -279,22 +243,27 @@ def context_for(conn: Connection, tenant_id: int, cid: int, tz_name: str | None 
         .mappings()
         .first()
     )
-    unsubscribed = bool(
-        contact_row
-        and (
-            contact_row["blocked"]
-            or is_unsubscribed(conn, tenant_id, str(contact_row["email"]))
-        )
+    eligibility = evaluate_customer_eligibility(
+        conn,
+        tenant_id,
+        cid,
+        tz_name,
+        today=today,
+        contact_row=dict(contact_row) if contact_row else None,
+        deal_row=dict(deal_row) if deal_row else None,
+        reply=reply,
+        load_reply=False,
     )
     return {
         "memory": memory_items,
         "reply": reply,
-        "review_on": review_on,
+        "review_on": eligibility["review_on"],
         "needs": needs,
         "obstacle": portrait_row["obstacle"] if portrait_row else "",
         "deal": dict(deal_row) if deal_row else None,
-        "hold": hold,
-        "unsubscribed": unsubscribed,
+        "hold": eligibility["hold"],
+        "unsubscribed": eligibility["unsubscribed"],
+        "eligibility": eligibility,
         "today": today,
     }
 

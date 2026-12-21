@@ -19,9 +19,12 @@ from ai_sales.db import (
     validate_runtime_role,
 )
 from ai_sales.db.tables import member, operator, workspace
+from ai_sales.evals.live_eval import ModelEndpointConfig, run_live_model_comparison
 from ai_sales.evals.runner import run_evals
 from ai_sales.services.ai.model_connection import rotate_all
 from ai_sales.services.integrations import rotate_webhook_secrets
+from ai_sales.services.monitoring import collect_monitoring_status
+from ai_sales.services.outbound import get_outbound_policy, is_global_outbound_paused
 from ai_sales.services.recovery import run_recovery_drill
 
 
@@ -166,6 +169,157 @@ def build_cli(database: str | None = None) -> click.Group:
             click.echo("  外发动作: 0（演练未启动 Web/Worker/SMTP/模型网关）")
         if not report["ok"]:
             raise click.ClickException("恢复副本与备份时点不一致")
+
+    @cli.command("monitor")
+    @click.option("--json-output", "as_json", is_flag=True, help="输出 JSON 格式监控报告")
+    @click.option("--fail-on-alert", is_flag=True, help="存在严重告警时以非零退出码退出")
+    def monitor_cmd(as_json: bool, fail_on_alert: bool) -> None:
+        """检查后台 Worker 心跳、发送队列积压、unknown 投递与 LLM 额度预占告警 (T06)。"""
+        settings = load_settings()
+        engine = _runtime_engine(settings, database)
+        try:
+            with engine.connect() as conn:
+                status = collect_monitoring_status(conn)
+        finally:
+            engine.dispose()
+        if as_json:
+            click.echo(json.dumps(status, ensure_ascii=False, indent=2))
+        else:
+            m = status["metrics"]
+            click.echo(
+                f"系统运行状态: {status['status']} | Worker心跳延迟: "
+                f"{m['worker_heartbeat_age_seconds']}s | 队列积压: {m['queued_deliveries']} "
+                f"({m['queue_backlog_age_seconds']}s) | unknown投递: {m['unknown_deliveries']} | "
+                f"LLM未结算预占: {m['llm_pending_reservations']}"
+            )
+            for alert in status["alerts"]:
+                click.echo(f"  [{alert['severity'].upper()}] {alert['code']}: {alert['message']}")
+        if fail_on_alert and not status["ok"]:
+            raise click.ClickException("检测到严重运行告警")
+
+    @cli.command("eval-live")
+    @click.option("--authorize", is_flag=True, help="显式确认已获真实模型调用与预算授权")
+    @click.option("--rounds", default=3, type=int, help="每个模型运行的评测轮次（默认 3 轮）")
+    @click.option("--max-tokens", default=100000, type=int, help="本次对比评测最大 Token 预算")
+    @click.option("--output", default=None, help="将 JSON 评测与盲评表写入指定文件")
+    def eval_live_cmd(authorize: bool, rounds: int, max_tokens: int, output: str | None) -> None:
+        """在显式授权和预算限制下执行多模型三轮真实对照评测 (T07)。"""
+        import os
+        from pathlib import Path
+
+        if not authorize:
+            raise click.ClickException("缺少 --authorize 显式授权标志，已阻止调用外部付费模型。")
+        settings = load_settings()
+        providers = settings.parsed_model_providers()
+        configs: list[ModelEndpointConfig] = []
+        for alias, spec in providers.items():
+            key_env = str(spec.get("key_env") or "").strip()
+            api_key = os.getenv(key_env, "").strip() if key_env else ""
+            url = str(spec.get("url") or "").strip()
+            model_id = str(spec.get("model") or "").strip()
+            if url and model_id and api_key:
+                configs.append(
+                    ModelEndpointConfig(
+                        name=alias,
+                        url=url,
+                        model=model_id,
+                        api_key=api_key,
+                        input_usd_per_1k=float(spec.get("input_usd_per_1k") or 0.0),
+                        output_usd_per_1k=float(spec.get("output_usd_per_1k") or 0.0),
+                    )
+                )
+        if not configs:
+            raise click.ClickException(
+                "SALES_MODEL_PROVIDERS 中未找到可用且已提供密钥环境变量的模型配置。"
+            )
+        report = run_live_model_comparison(
+            configs,
+            authorized=True,
+            rounds=rounds,
+            max_tokens_budget=max_tokens,
+        )
+        rendered = json.dumps(report, ensure_ascii=False, indent=2)
+        if output:
+            target = Path(output)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(rendered + "\n", encoding="utf-8")
+        click.echo(rendered)
+
+    @cli.command("pilot-check")
+    @click.option("--tenant-id", default=None, type=int, help="待检查真实外发试点的单个租户 ID")
+    @click.option("--json-output", "as_json", is_flag=True, help="输出 JSON 格式试点准备报告")
+    def pilot_check_cmd(tenant_id: int | None, as_json: bool) -> None:
+        """检查两阶段试点放行门禁：内部模拟试用 vs 单租户受控真实邮件试点 (T09)。"""
+        settings = load_settings()
+        eval_report = run_evals()
+        engine = _runtime_engine(settings, database)
+        try:
+            with engine.connect() as conn:
+                mon = collect_monitoring_status(conn)
+                global_paused, global_reason = is_global_outbound_paused(conn, settings=settings)
+                tenant_policy = None
+                if tenant_id is not None:
+                    from ai_sales.db import bypass_rls
+
+                    with bypass_rls(conn):
+                        tenant_policy = get_outbound_policy(
+                            conn, tenant_id, default_limit=settings.outbound_default_daily_limit
+                        )
+        finally:
+            engine.dispose()
+
+        sim_checks = {
+            "offline_eval_technical_ok": bool(eval_report["release_gates"]["technical_ok"]),
+            "offline_eval_pass_rate": eval_report["pass_rate"],
+            "offline_eval_total": eval_report["total"],
+            "unknown_deliveries_zero": mon["metrics"]["unknown_deliveries"] == 0,
+        }
+        sim_ready = (
+            sim_checks["offline_eval_technical_ok"] and sim_checks["unknown_deliveries_zero"]
+        )
+
+        live_checks = {
+            "simulated_gate_passed": sim_ready,
+            "worker_healthy": mon["ok"],
+            "global_outbound_not_paused": not global_paused,
+            "smtp_single_tenant_bound": bool(settings.smtp_tenant and settings.smtp_from),
+            "tenant_policy_whitelist_configured": bool(
+                tenant_policy and tenant_policy["whitelist_entries"]
+            ),
+            "tenant_daily_limit_bounded_le_20": bool(
+                tenant_policy and 0 < int(tenant_policy["daily_limit"]) <= 20
+            ),
+            "real_model_blind_review_completed": False,
+        }
+        live_ready = all(live_checks.values())
+
+        summary = {
+            "gate_1_internal_simulated_trial": {
+                "ready": sim_ready,
+                "checks": sim_checks,
+            },
+            "gate_2_single_tenant_controlled_live_email_pilot": {
+                "ready": live_ready,
+                "checks": live_checks,
+                "global_pause_reason": global_reason,
+                "blocking_note": (
+                    "真实邮件试点须满足单租户白名单、单日≤20封配额、Worker心跳正常及人工盲评达标。"
+                    if not live_ready
+                    else "满足单租户受控真实发信试点放行条件。"
+                ),
+            },
+        }
+        if as_json:
+            click.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            click.echo(
+                f"门禁 1（内部模拟试用）: {'PASS' if sim_ready else 'HOLD'} "
+                f"(离线评测 {eval_report['passed']}/{eval_report['total']})"
+            )
+            click.echo(
+                f"门禁 2（单租户受控真实邮件试点）: {'PASS' if live_ready else 'HOLD'} "
+                f"- {summary['gate_2_single_tenant_controlled_live_email_pilot']['blocking_note']}"
+            )
 
     @cli.command("create-tenant")
     @click.argument("company")

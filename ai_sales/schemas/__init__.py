@@ -237,3 +237,20 @@ class EvalReportResponse(BaseModel):
     report: dict[str, Any]
     comparison: dict[str, Any]
     release_gates: dict[str, Any]
+
+
+class PriorityQueueResponse(BaseModel):
+    today: str
+    timezone: str
+    bucket: str
+    counts: dict[str, int]
+    items: list[dict[str, Any]]
+    pagination: PaginationMeta
+    deferred_customers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class BatchPlanResponse(BaseModel):
+    count: int
+    max_batch: int = 20
+    results: list[dict[str, Any]]
+    note: str = "仅本地只读规划预览，未调用外部模型，未修改草稿、复查日期或审批状态。"

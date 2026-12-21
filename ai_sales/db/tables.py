@@ -629,3 +629,51 @@ draft_snapshot = Table(
     CheckConstraint("kind IN ('generated','saved','approved')", name="ck_draft_snapshot_kind"),
 )
 Index("ix_draft_snapshot_task", draft_snapshot.c.tenant_id, draft_snapshot.c.task_id, draft_snapshot.c.id)
+
+# --- Iteration 3: Outbound email controls & runtime monitoring ---------------
+
+outbound_policy = Table(
+    "outbound_policy",
+    metadata,
+    Column("tenant_id", PK_INT, ForeignKey("workspace.id"), primary_key=True),
+    Column("daily_limit", Integer, nullable=False, server_default="20"),
+    Column("whitelist", Text, nullable=False, server_default=""),
+    Column("whitelist_enforced", Integer, nullable=False, server_default="0"),
+    Column("emergency_paused", Integer, nullable=False, server_default="0"),
+    Column("pause_reason", String(200), nullable=False, server_default=""),
+    Column("updated_at", TZDateTime(), nullable=True),
+    Column("updated_by", String(255), nullable=False, server_default=""),
+    CheckConstraint("daily_limit BETWEEN 0 AND 10000", name="ck_outbound_daily_limit"),
+)
+
+outbound_quota = Table(
+    "outbound_quota",
+    metadata,
+    Column("tenant_id", PK_INT, ForeignKey("workspace.id"), primary_key=True),
+    Column("day", String(10), primary_key=True),
+    Column("reserved_count", Integer, nullable=False, server_default="0"),
+    Column("updated_at", TZDateTime(), nullable=False),
+    CheckConstraint("reserved_count >= 0", name="ck_outbound_quota_nonneg"),
+)
+
+system_flag = Table(
+    "system_flag",
+    metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Text, nullable=False, server_default=""),
+    Column("reason", String(200), nullable=False, server_default=""),
+    Column("updated_at", TZDateTime(), nullable=False),
+    Column("updated_by", String(255), nullable=False, server_default=""),
+)
+
+worker_heartbeat = Table(
+    "worker_heartbeat",
+    metadata,
+    Column("worker_id", String(80), primary_key=True),
+    Column("last_seen_at", TZDateTime(), nullable=False),
+    Column("last_tick_ms", Integer, nullable=False, server_default="0"),
+    Column("processed_emails", Integer, nullable=False, server_default="0"),
+    Column("processed_webhooks", Integer, nullable=False, server_default="0"),
+    Column("status", String(32), nullable=False, server_default="ok"),
+    Column("detail", String(200), nullable=False, server_default=""),
+)

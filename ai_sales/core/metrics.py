@@ -83,6 +83,27 @@ LLM_UNKNOWN_RESERVATIONS = Gauge(
     registry=REGISTRY,
 )
 
+WORKER_HEARTBEAT_AGE = Gauge(
+    "ai_sales_worker_heartbeat_age_seconds",
+    "Seconds since the latest background worker heartbeat (-1 if never seen).",
+    registry=REGISTRY,
+)
+DELIVERY_QUEUE_BACKLOG_AGE = Gauge(
+    "ai_sales_delivery_queue_backlog_seconds",
+    "Age in seconds of the oldest queued outbound email.",
+    registry=REGISTRY,
+)
+DELIVERY_UNKNOWN_COUNT = Gauge(
+    "ai_sales_delivery_unknown_count",
+    "Count of outbound deliveries in unknown status requiring manual verification.",
+    registry=REGISTRY,
+)
+DELIVERY_QUEUED_COUNT = Gauge(
+    "ai_sales_delivery_queued_count",
+    "Count of outbound deliveries currently waiting in queue.",
+    registry=REGISTRY,
+)
+
 
 def observe_http(method: str, route: str, status_code: int, duration_seconds: float) -> None:
     HTTP_REQUESTS.labels(method=method, route=route, status=str(status_code)).inc()
@@ -118,6 +139,20 @@ def observe_llm_reservations(*, pending: int, unknown: int) -> None:
     """Update alert gauges for pending/unknown budget reservations."""
     LLM_PENDING_RESERVATIONS.set(max(0, int(pending)))
     LLM_UNKNOWN_RESERVATIONS.set(max(0, int(unknown)))
+
+
+def observe_runtime_health(
+    *,
+    worker_heartbeat_age: float,
+    queue_backlog_age: float,
+    unknown_deliveries: int,
+    queued_deliveries: int,
+) -> None:
+    """Update operational alert gauges for worker heartbeat and delivery queue health."""
+    WORKER_HEARTBEAT_AGE.set(float(worker_heartbeat_age))
+    DELIVERY_QUEUE_BACKLOG_AGE.set(max(0.0, float(queue_backlog_age)))
+    DELIVERY_UNKNOWN_COUNT.set(max(0, int(unknown_deliveries)))
+    DELIVERY_QUEUED_COUNT.set(max(0, int(queued_deliveries)))
 
 
 def render_metrics() -> tuple[bytes, str]:

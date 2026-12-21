@@ -237,40 +237,99 @@ const pages = {
 
 function Inbox({ data, run, busy }) {
   const [search, filter] = useState("");
+  const [bucket, setBucket] = useState("all");
   const [id, pick] = useState(Number(location.hash.split("task=")[1]));
-  const [serverTasks, setServerTasks] = useState(null);
-  const tasks = data.tasks || [];
+  const [queueData, setQueueData] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [batchResult, setBatchResult] = useState(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const fallbackTasks = data.tasks || [];
+
   useEffect(() => {
-    const term = search.trim();
-    if (!term) {
-      setServerTasks(null);
-      return;
-    }
     const controller = new AbortController();
+    const term = search.trim();
     const timer = setTimeout(() => {
-      fetchJson("workspace?q=" + encodeURIComponent(term), { signal: controller.signal })
-        .then((res) => setServerTasks(res.tasks || []))
+      const qs = new URLSearchParams({ bucket, page_size: "100" });
+      if (term) qs.set("q", term);
+      fetchJson("priority-queue?" + qs.toString(), { signal: controller.signal })
+        .then((res) => setQueueData(res))
         .catch(() => {});
-    }, 150);
+    }, term ? 150 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [search, data]);
-  const visible = (serverTasks ?? tasks).filter((t) =>
-    [t.company, t.contact, t.email, t.note]
-      .join(" ")
-      .toLowerCase()
-      .includes(search.toLowerCase()),
-  );
-  const active = visible.find((t) => t.id === id) || visible[0];
+  }, [search, bucket, data]);
+
+  const counts = queueData?.counts || {
+    priority: 0,
+    normal: fallbackTasks.length,
+    hold: 0,
+    total: fallbackTasks.length,
+    deferred_review: 0,
+  };
+  const visible = queueData
+    ? queueData.items
+    : fallbackTasks.filter((t) =>
+        [t.company, t.contact, t.email, t.note]
+          .join(" ")
+          .toLowerCase()
+          .includes(search.toLowerCase()),
+      );
+  const active =
+    visible.find((t) => t.id === id) ||
+    fallbackTasks.find((t) => t.id === id) ||
+    visible[0];
+
+  function toggleSelect(taskId) {
+    setSelectedIds((prev) => {
+      if (prev.includes(taskId)) return prev.filter((x) => x !== taskId);
+      if (prev.length >= 20) return prev;
+      return [...prev, taskId];
+    });
+  }
+
+  function selectTopBatch() {
+    const topIds = visible.slice(0, 20).map((t) => t.id);
+    setSelectedIds(topIds);
+  }
+
+  async function runBatchPreview() {
+    if (!selectedIds.length || batchBusy || !data.enabled) return;
+    setBatchBusy(true);
+    try {
+      const res = await run(
+        "tasks/batch-plan",
+        { task_ids: selectedIds.join(",") },
+        true,
+      );
+      if (res) setBatchResult(res);
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  const bucketTabs = [
+    ["all", "全部待办", counts.total],
+    ["priority", "优先跟进", counts.priority],
+    ["normal", "常规待办", counts.normal],
+    ["hold", "暂缓联系", counts.hold],
+  ];
+
+  const priorityTag = (t) => {
+    if (t.bucket === "priority") return ["优先", "prio-high"];
+    if (t.bucket === "hold") return ["暂缓", "prio-hold"];
+    return [t.due < data.today ? "逾期" : "今日到期", t.due < data.today ? "late" : ""];
+  };
+
   return (
     <>
       <section className="stats">
         {[
-          ["待审批草稿", tasks.length],
-          ["已逾期跟进", tasks.filter((t) => t.due < data.today).length],
-          ["今日到期", tasks.filter((t) => t.due === data.today).length],
+          ["优先跟进", counts.priority],
+          ["常规待办", counts.normal],
+          ["暂缓联系", counts.hold],
+          ["已改期等待复查", counts.deferred_review],
           ["负责客户数", data.customers],
         ].map(([k, v]) => (
           <div key={k}>
@@ -285,65 +344,192 @@ function Inbox({ data, run, busy }) {
             <h3>待办队列</h3>
             <span className="badge">{visible.length} 项</span>
           </div>
+          <div className="bucket-tabs" role="tablist" aria-label="跟进优先级视图">
+            {bucketTabs.map(([k, label, n]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={bucket === k}
+                className={bucket === k ? "bucket-tab on" : "bucket-tab"}
+                onClick={() => setBucket(k)}
+              >
+                {label} <span>{n}</span>
+              </button>
+            ))}
+          </div>
           <input
             aria-label="搜索"
             type="search"
             placeholder="搜索公司、联系人或邮箱…"
             value={search}
-            onChange={(e) => {
-              filter(e.target.value);
-              if (!e.target.value.trim()) setServerTasks(null);
-            }}
+            onChange={(e) => filter(e.target.value)}
           />
-          <div className="queue-list">
-            {visible.map((t) => (
+          <div className="batch-bar">
+            <button
+              type="button"
+              className="soft"
+              disabled={!visible.length}
+              onClick={selectTopBatch}
+            >
+              选前 {Math.min(20, visible.length)} 项
+            </button>
+            <button
+              type="button"
+              className="soft"
+              disabled={!selectedIds.length || batchBusy || !data.enabled}
+              onClick={runBatchPreview}
+            >
+              {batchBusy ? "预览中…" : `批量预览本地计划 (${selectedIds.length}/20)`}
+            </button>
+            {selectedIds.length > 0 && (
               <button
-                key={t.id}
-                className={active.id === t.id ? "picked" : ""}
-                onClick={() => pick(t.id)}
+                type="button"
+                className="soft"
+                onClick={() => {
+                  setSelectedIds([]);
+                  setBatchResult(null);
+                }}
               >
-                <div className="line">
-                  <b>{t.company}</b>
-                  <em className={t.due < data.today ? "late" : ""}>
-                    {t.due < data.today ? "逾期" : "今日到期"}
-                  </em>
-                </div>
-                <p>
-                  {t.contact} · {t.due}
-                </p>
-                <small>{t.note || "暂无沟通记录"}</small>
+                清空
               </button>
-            ))}
+            )}
+          </div>
+          <div className="queue-list">
+            {visible.map((t) => {
+              const [tagText, tagCls] = priorityTag(t);
+              const checked = selectedIds.includes(t.id);
+              return (
+                <div
+                  key={t.id}
+                  className={
+                    "queue-row" + (active?.id === t.id ? " picked" : "")
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={"勾选批量预览 " + t.company}
+                    checked={checked}
+                    disabled={!checked && selectedIds.length >= 20}
+                    onChange={() => toggleSelect(t.id)}
+                  />
+                  <button
+                    type="button"
+                    className="queue-pick"
+                    onClick={() => pick(t.id)}
+                  >
+                    <div className="line">
+                      <b>{t.company}</b>
+                      <em className={tagCls}>{tagText}</em>
+                    </div>
+                    <p>
+                      {t.contact} · {t.due}
+                      {t.review_on ? " · 复查 " + t.review_on : ""}
+                    </p>
+                    {t.reasons?.length > 0 ? (
+                      <small className="queue-reason">{t.reasons[0]}</small>
+                    ) : (
+                      <small>{t.note || "暂无沟通记录"}</small>
+                    )}
+                    {t.recommended_action && (
+                      <small className="queue-action">
+                        建议：{t.recommended_action}
+                      </small>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
             {!visible.length && (
               <div className="empty-inline">
-                <p>{search ? "没有匹配的待办客户" : "当前没有待审批的跟进草稿"}</p>
+                <p>{search ? "没有匹配的待办客户" : "当前分类下暂无待审批草稿"}</p>
               </div>
             )}
           </div>
         </section>
-        {active ? (
-          <Editor
-            key={active.id + "-" + active.version}
-            item={active}
-            {...{ data, run, busy }}
-          />
-        ) : (
-          <section className="empty-state">
-            <h2>{search ? "未找到匹配任务" : "所有到期跟进均已处理完毕"}</h2>
-            <p>您可以扫描最新到期客户，或前往客户中心导入和更新客户档案。</p>
-            <div className="btn-group">
-              <button
-                disabled={busy || !data.enabled}
-                onClick={() => run("scan")}
-              >
-                ↻ 扫描到期客户
-              </button>
-              <a className="btn-secondary" href="#customers">
-                管理客户档案 →
-              </a>
-            </div>
-          </section>
-        )}
+        <div className="desk-main">
+          {batchResult && (
+            <section className="batch-panel">
+              <div className="line">
+                <h3>批量本地规划预览（{batchResult.count} 条）</h3>
+                <button
+                  type="button"
+                  className="soft"
+                  onClick={() => setBatchResult(null)}
+                >
+                  关闭预览
+                </button>
+              </div>
+              <p className="muted">
+                {batchResult.note}
+              </p>
+              <div className="batch-items">
+                {batchResult.results.map((r) => (
+                  <article
+                    key={r.task_id}
+                    className={r.hold || !r.ok ? "warning" : ""}
+                  >
+                    <div className="line">
+                      <strong>
+                        {r.company || "任务 #" + r.task_id}
+                        {r.contact ? " · " + r.contact : ""}
+                      </strong>
+                      {r.ok ? (
+                        <button
+                          type="button"
+                          className="soft"
+                          onClick={() => pick(r.task_id)}
+                        >
+                          查看草稿 →
+                        </button>
+                      ) : (
+                        <span className="badge">不可规划</span>
+                      )}
+                    </div>
+                    {r.ok ? (
+                      <>
+                        <p>
+                          目标：{r.goal} · 建议：{r.hold || r.suggestion || "暂缓外联"}
+                        </p>
+                        {r.review_on && <small>建议复查日：{r.review_on}</small>}
+                        {(r.checks?.length > 0 || r.issues?.length > 0) && (
+                          <small>
+                            提醒：{[...(r.checks || []), ...(r.issues || [])].join("；")}
+                          </small>
+                        )}
+                      </>
+                    ) : (
+                      <p>{r.error}</p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+          {active ? (
+            <Editor
+              key={active.id + "-" + active.version}
+              item={active}
+              {...{ data, run, busy }}
+            />
+          ) : (
+            <section className="empty-state">
+              <h2>{search ? "未找到匹配任务" : "所有到期跟进均已处理完毕"}</h2>
+              <p>您可以扫描最新到期客户，或前往客户中心导入和更新客户档案。</p>
+              <div className="btn-group">
+                <button
+                  disabled={busy || !data.enabled}
+                  onClick={() => run("scan")}
+                >
+                  ↻ 扫描到期客户
+                </button>
+                <a className="btn-secondary" href="#customers">
+                  管理客户档案 →
+                </a>
+              </div>
+            </section>
+          )}
+        </div>
       </div>
     </>
   );
