@@ -223,27 +223,33 @@ def set_global_outbound_pause(
     }
 
 
-def get_pilot_authorization(conn: Connection) -> dict[str, Any]:
-    """Read audited single-tenant live email pilot authorization (default-deny).
+def requires_model_authorization(
+    insight_source: str | None, task_assisted: int, message_assisted: int = 0
+) -> bool:
+    """Only a known local draft without model involvement qualifies for a local-only pilot."""
+    return insight_source != "本地规则" or bool(task_assisted) or bool(message_assisted)
 
-    Checks ``system_flag['pilot_live_authorization']`` first and falls back to
-    ``system_flag['blind_review_signoff'] == 'approved'`` for compatibility.
+
+def get_pilot_authorization(conn: Connection) -> dict[str, Any]:
+    """Read audited single-tenant live email pilot authorization (strict default-deny).
+
+    Reads ONLY ``system_flag['pilot_live_authorization']`` and requires an explicit
+    positive ``tenant_id``. Legacy ``blind_review_signoff`` rows are NEVER treated
+    as outbound pilot authorization (F02).
     """
-    rows = {
-        str(r["key"]): dict(r)
-        for r in conn.execute(
+    auth_row = (
+        conn.execute(
             select(
                 system_flag.c.key,
                 system_flag.c.value,
                 system_flag.c.reason,
                 system_flag.c.updated_at,
                 system_flag.c.updated_by,
-            ).where(system_flag.c.key.in_((PILOT_AUTH_FLAG, BLIND_REVIEW_SIGNOFF_FLAG)))
+            ).where(system_flag.c.key == PILOT_AUTH_FLAG)
         )
         .mappings()
-        .all()
-    }
-    auth_row = rows.get(PILOT_AUTH_FLAG)
+        .first()
+    )
     if auth_row is not None:
         try:
             payload = json.loads(str(auth_row["value"] or "{}"))
@@ -251,37 +257,27 @@ def get_pilot_authorization(conn: Connection) -> dict[str, Any]:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        approved = bool(payload.get("approved"))
+        approved = payload.get("approved") is True
         raw_tid = payload.get("tenant_id")
         tid = (
             int(raw_tid)
             if isinstance(raw_tid, int) and not isinstance(raw_tid, bool) and raw_tid > 0
             else None
         )
-        mode = str(payload.get("mode") or ("blind_review_approved" if approved else "unverified"))
-        if approved and mode not in PILOT_AUTH_MODES:
+        mode = str(payload.get("mode") or "")
+        # Strict single-tenant fail-closed check: approved authorization MUST bind a valid tenant_id and mode.
+        if not approved or tid is None or mode not in PILOT_AUTH_MODES:
             approved = False
+            tid = None
             mode = "unverified"
         return {
             "approved": approved,
             "tenant_id": tid,
-            "mode": mode if approved else "unverified",
+            "mode": mode,
             "blind_review_completed": bool(approved and mode == "blind_review_approved"),
             "reason": str(auth_row.get("reason") or payload.get("reason") or ""),
             "updated_by": str(auth_row.get("updated_by") or ""),
             "updated_at": auth_row.get("updated_at"),
-        }
-
-    signoff_row = rows.get(BLIND_REVIEW_SIGNOFF_FLAG)
-    if signoff_row and str(signoff_row.get("value") or "").strip().lower() == "approved":
-        return {
-            "approved": True,
-            "tenant_id": None,
-            "mode": "blind_review_approved",
-            "blind_review_completed": True,
-            "reason": str(signoff_row.get("reason") or ""),
-            "updated_by": str(signoff_row.get("updated_by") or ""),
-            "updated_at": signoff_row.get("updated_at"),
         }
 
     return {
@@ -454,6 +450,7 @@ def evaluate_live_outbound_gate(
     settings: Settings | None = None,
     now_utc: datetime | None = None,
     check_quota: bool = True,
+    model_assisted: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Unified live outbound policy evaluator shared by approval, worker, and pilot-check (R02 / F1).
 
@@ -489,7 +486,11 @@ def evaluate_live_outbound_gate(
     pilot_auth = get_pilot_authorization(conn)
     pilot_tenant_ok = bool(
         pilot_auth["approved"]
-        and (pilot_auth["tenant_id"] is None or int(pilot_auth["tenant_id"]) == int(tenant_id))
+        and pilot_auth["tenant_id"] is not None
+        and int(pilot_auth["tenant_id"]) == int(tenant_id)
+    )
+    model_draft_allowed = (not model_assisted) or (
+        pilot_tenant_ok and pilot_auth["mode"] == "blind_review_approved"
     )
     day, used = current_daily_usage(conn, tenant_id, resolved_tz, now_utc=now_utc)
     daily_limit = int(policy["daily_limit"])
@@ -506,6 +507,7 @@ def evaluate_live_outbound_gate(
             bool(expected_sender) and (sender is None or sender == expected_sender)
         ),
         "pilot_authorization_approved": pilot_tenant_ok,
+        "model_draft_allowed": model_draft_allowed,
         "real_model_blind_review_completed": bool(
             pilot_tenant_ok and pilot_auth["blind_review_completed"]
         ),
@@ -558,6 +560,13 @@ def evaluate_live_outbound_gate(
             "当前企业尚未获得真实发信试点放行授权（需完成双人盲评签核或平台单租户试点授权），已默认禁止真实外发",
             meta,
         )
+    if not checks["model_draft_allowed"]:
+        return (
+            False,
+            "当前企业仅获「仅本地规则」试点授权，禁止外发模型参与或来源不明的草稿"
+            "（请使用本地规则重新生成，或待双人盲评签核通过后升级授权）",
+            meta,
+        )
     if recipient is not None and not checks["recipient_whitelisted"]:
         return False, "收件人不在本企业真实发信白名单内，已拦截发送", meta
     if check_quota and not checks["quota_available"]:
@@ -578,6 +587,7 @@ def check_outbound_preflight(
     sender: str | None = None,
     settings: Settings | None = None,
     now_utc: datetime | None = None,
+    model_assisted: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Non-mutating preflight check used at approval time before enqueuing live email."""
     return evaluate_live_outbound_gate(
@@ -589,4 +599,5 @@ def check_outbound_preflight(
         settings=settings,
         now_utc=now_utc,
         check_quota=True,
+        model_assisted=model_assisted,
     )

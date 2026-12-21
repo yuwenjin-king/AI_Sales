@@ -96,6 +96,7 @@ task = Table(
     Column("body", Text, nullable=False),
     Column("version", Integer, nullable=False, server_default="1"),
     Column("state", String(20), nullable=False),
+    Column("model_assisted", Integer, nullable=False, server_default="0"),
     ForeignKeyConstraint(
         ["tenant_id", "customer_id"],
         ["customer.tenant_id", "customer.id"],
@@ -145,6 +146,7 @@ message = Table(
     Column("invalidation_reason", String(120), nullable=False, server_default=""),
     Column("approved_feedback_id", PK_INT, nullable=True),
     Column("hold_override_reason", String(200), nullable=False, server_default=""),
+    Column("model_assisted", Integer, nullable=False, server_default="0"),
     ForeignKeyConstraint(
         ["tenant_id", "task_id"],
         ["task.tenant_id", "task.id"],

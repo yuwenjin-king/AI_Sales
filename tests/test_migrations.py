@@ -73,7 +73,7 @@ def test_legacy_sqlite_upgrades_in_place(tmp_path):
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         rows = conn.execute(text("SELECT company, owner FROM customer")).fetchall()
         tz = conn.execute(text("SELECT timezone, monthly_token_limit FROM workspace WHERE id=1")).first()
-    assert version == "0011_iteration4_scale_policy"
+    assert version == "0012_pilot_auth_provenance"
     assert rows == [("远山科技", "founder@example.org")]
     assert tuple(tz) == ("Asia/Shanghai", 0)
     assert inspector.has_table("api_token")
@@ -96,7 +96,7 @@ def test_legacy_upgrade_handles_empty_version_table(tmp_path):
     run_migrations(engine)  # must not raise "table already exists"
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0011_iteration4_scale_policy"
+    assert version == "0012_pilot_auth_provenance"
     engine.dispose()
 
 
@@ -179,7 +179,7 @@ def test_upgrade_from_0005_to_head_and_repeated_noop(tmp_path):
                 )
             ).first()
         )
-    assert version == "0011_iteration4_scale_policy"
+    assert version == "0012_pilot_auth_provenance"
     assert event_id == "legacy-1"
     assert has_attempts
 
@@ -189,4 +189,78 @@ def test_upgrade_from_0005_to_head_and_repeated_noop(tmp_path):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == version
         assert conn.execute(text("SELECT count(*) FROM webhook_delivery")).scalar() == 1
+    engine.dispose()
+
+
+def test_pilot_provenance_upgrade_backfills_tasks_and_approvals(tmp_path):
+    """Upgrade real 0011 rows as the migration owner, with no tenant selected."""
+    import os
+    import uuid
+
+    from ai_sales.config import ROOT_DIR
+    from ai_sales.db import bypass_rls
+    from alembic import command
+    from alembic.config import Config as AlembicConfig
+    from sqlalchemy import create_engine
+
+    pg = os.getenv("SALES_TEST_POSTGRES", "").strip()
+    url = (os.getenv("SALES_TEST_POSTGRES_MIGRATE", "").strip() or pg) if pg else None
+    engine = create_engine(url or f"sqlite:///{tmp_path / 'provenance.db'}")
+    cfg = AlembicConfig(str(ROOT_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT_DIR / "migrations"))
+    # Roll back the entire test schema, including DDL, on connection close in PostgreSQL.
+    with engine.connect() as conn:
+        if pg:
+            schema = "test_" + uuid.uuid4().hex
+            conn.execute(text(f"CREATE SCHEMA {schema}"))
+            conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0011_iteration4_scale_policy")
+        with bypass_rls(conn):
+            conn.execute(
+                text(
+                    "INSERT INTO customer(id, tenant_id, owner, company, contact, email, note) "
+                    "VALUES (99, 1, 'sales', 'Company', 'Customer', 'customer@example.org', 'demo')"
+                )
+            )
+            for tid, source in [(1, "本地规则"), (2, "mock-model"), (3, "本地规则")]:
+                conn.execute(
+                    text(
+                        "INSERT INTO task(id, tenant_id, customer_id, subject, body, state) "
+                        "VALUES (:id, 1, 99, 'subject', 'body', 'approved')"
+                    ),
+                    {"id": tid},
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO insight(task_id, source, summary, recommendation) "
+                        "VALUES (:id, :source, '', '')"
+                    ),
+                    {"id": tid, "source": source},
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO message(tenant_id, task_id, approver, recipient, subject, body, "
+                        "version, approved_at) VALUES (1, :id, 'sales', 'customer@example.org', "
+                        "'subject', 'body', 1, CURRENT_TIMESTAMP)"
+                    ),
+                    {"id": tid},
+                )
+            conn.execute(
+                text(
+                    "INSERT INTO agent_run(tenant_id, task_id, version, created, source, intent, trace) "
+                    "VALUES (1, 3, 1, CURRENT_TIMESTAMP, 'mock-model', 'demo', '[]')"
+                )
+            )
+        command.upgrade(cfg, "0012_pilot_auth_provenance")
+        if pg:
+            assert conn.scalar(text("SELECT current_setting('app.bypass_rls', true)")) != "on"
+        with bypass_rls(conn):
+            rows = conn.execute(
+                text(
+                    "SELECT t.id, t.model_assisted, m.model_assisted FROM task t "
+                    "JOIN message m ON m.task_id = t.id ORDER BY t.id"
+                )
+            ).all()
+        assert rows == [(1, 0, 0), (2, 1, 1), (3, 1, 1)]
     engine.dispose()

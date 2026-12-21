@@ -70,7 +70,7 @@ from ai_sales.services.crm import (
 )
 from ai_sales.services.delivery import enqueue
 from ai_sales.services.integrations import enqueue_event
-from ai_sales.services.outbound import check_outbound_preflight
+from ai_sales.services.outbound import check_outbound_preflight, requires_model_authorization
 from ai_sales.services.workbench import (
     capture_snapshot,
     draft_diff,
@@ -728,12 +728,18 @@ def approve_task(
     with ctx.write_tx() as conn:
         row = (
             conn.execute(
-                select(task, customer.c.email, customer.c.id.label("cid"), customer.c.owner)
+                select(
+                    task,
+                    customer.c.email,
+                    customer.c.id.label("cid"),
+                    customer.c.owner,
+                    insight.c.source.label("insight_source"),
+                )
                 .select_from(
                     task.join(
                         customer,
                         and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
-                    )
+                    ).outerjoin(insight, insight.c.task_id == task.c.id)
                 )
                 .where(
                     customer.c.tenant_id == ctx.tenant,
@@ -777,6 +783,7 @@ def approve_task(
                 )
             hold_override_reason = raw_override_reason
 
+        is_model_assisted = requires_model_authorization(row["insight_source"], row["model_assisted"])
         if ctx.flow["live"]:
             requested_sender = form_str(form, "sender", default="")
             if (
@@ -794,6 +801,7 @@ def approve_task(
                 ctx.timezone,
                 sender=requested_sender,
                 settings=ctx.settings,
+                model_assisted=is_model_assisted,
             )
             if not allowed:
                 raise ConflictError(block_reason)
@@ -839,6 +847,7 @@ def approve_task(
             "invalidation_reason": "",
             "approved_feedback_id": elig["reply_id"],
             "hold_override_reason": hold_override_reason,
+            "model_assisted": int(is_model_assisted),
         }
         existing_message = (
             conn.execute(

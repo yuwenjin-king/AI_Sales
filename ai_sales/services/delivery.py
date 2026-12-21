@@ -28,7 +28,18 @@ from ai_sales.core.keys import master_keys
 from ai_sales.core.metrics import observe_delivery
 from ai_sales.core.time import tz_for, utc_now
 from ai_sales.db import apply_for_update, bypass_rls, upsert
-from ai_sales.db.tables import customer, delivery, flow, member, message, run, subscription, task, workspace
+from ai_sales.db.tables import (
+    customer,
+    delivery,
+    flow,
+    insight,
+    member,
+    message,
+    run,
+    subscription,
+    task,
+    workspace,
+)
 from ai_sales.services.ai.eligibility import evaluate_customer_eligibility
 from ai_sales.services.common import approval_content_digest, digest_text
 from ai_sales.services.compliance import build_unsubscribe_headers, is_unsubscribed
@@ -38,6 +49,7 @@ from ai_sales.services.monitoring import record_worker_heartbeat
 from ai_sales.services.outbound import (
     evaluate_live_outbound_gate,
     release_daily_quota,
+    requires_model_authorization,
     reserve_daily_quota,
     workspace_local_day,
 )
@@ -293,10 +305,13 @@ def dispatch(
                         message.c.invalidated_at,
                         message.c.approved_feedback_id,
                         message.c.hold_override_reason,
+                        message.c.model_assisted.label("message_model_assisted"),
                         task.c.customer_id,
                         task.c.tenant_id,
                         task.c.state.label("task_state"),
                         task.c.version.label("task_version"),
+                        task.c.model_assisted.label("task_model_assisted"),
+                        insight.c.source.label("insight_source"),
                         workspace.c.enabled,
                         workspace.c.revision.label("current_revision"),
                         workspace.c.timezone,
@@ -313,6 +328,7 @@ def dispatch(
                         .join(task, task.c.id == delivery.c.task_id)
                         .join(workspace, workspace.c.id == task.c.tenant_id)
                         .join(customer, customer.c.id == task.c.customer_id)
+                        .outerjoin(insight, insight.c.task_id == task.c.id)
                         .outerjoin(member, member.c.id == message.c.approver_id)
                     )
                     .where(delivery.c.task_id == claimed_id)
@@ -384,6 +400,11 @@ def dispatch(
                 finish(conn, row_dict, "cancelled", now_utc, resolution="发送前复核未通过")
                 return None, True
 
+            is_model_assisted = requires_model_authorization(
+                row_dict["insight_source"],
+                row_dict["task_model_assisted"],
+                row_dict["message_model_assisted"],
+            )
             gate_ok, gate_reason, gate_meta = evaluate_live_outbound_gate(
                 conn,
                 tenant_id,
@@ -393,6 +414,7 @@ def dispatch(
                 settings=cfg,
                 now_utc=now_utc,
                 check_quota=False,
+                model_assisted=is_model_assisted,
             )
             if not gate_ok:
                 finish(conn, row_dict, "cancelled", now_utc, resolution=gate_reason)

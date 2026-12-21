@@ -352,6 +352,12 @@ def run_agent(
                 trace=json.dumps(trace, ensure_ascii=False),
             )
         )
+        if proposal is not None or writer == "模型撰写":
+            conn.execute(
+                update(task)
+                .where(task.c.tenant_id == ctx.tenant, task.c.id == tid)
+                .values(model_assisted=1)
+            )
 
     hold = context["hold"] or ("客户已退订或标记拒收，停止外联建议。" if context["unsubscribed"] else "")
     return {

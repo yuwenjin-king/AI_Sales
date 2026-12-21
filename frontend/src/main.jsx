@@ -203,6 +203,7 @@ function Editor({ item, data, run, busy, onDirtyChange }) {
           <input
             type="checkbox"
             checked={confirmed}
+            disabled={disabled}
             onChange={(e) => check(e.target.checked)}
           />{" "}
           已人工核对收件人、主题与最终正文
@@ -326,7 +327,7 @@ function Inbox({ data, run, busy }) {
       fetchJson("priority-queue?" + qs.toString(), { signal: controller.signal })
         .then((res) => {
           if (seq !== reqSeqRef.current) return;
-          setQueueState({ key: queryKey, data: res });
+          setQueueState({ key: queryKey, workspace: data, data: res });
           setQueueError("");
           setQueueLoading(false);
         })
@@ -347,6 +348,8 @@ function Inbox({ data, run, busy }) {
   const queueData =
     queueState && queueState.key === queryKey ? queueState.data : null;
   const isQueryTransition = Boolean(queueState && queueState.key !== queryKey);
+  // Preserve the editor on refresh but never submit the previous task version.
+  const refreshingWorkspace = Boolean(queueData && queueState.workspace !== data);
   const counts = queueData?.counts || {
     priority: 0,
     normal: data.pending_total ?? fallbackTasks.length,
@@ -703,7 +706,8 @@ function Inbox({ data, run, busy }) {
               key={active.id + "-" + active.version}
               item={active}
               onDirtyChange={setDirty}
-              {...{ data, run, busy }}
+              {...{ data, run }}
+              busy={busy || refreshingWorkspace}
             />
           ) : (
             <section className="empty-state">

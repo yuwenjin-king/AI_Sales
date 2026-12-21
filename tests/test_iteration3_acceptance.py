@@ -729,7 +729,7 @@ def test_migration_0009_to_0010_and_idempotency(tmp_path):
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            == "0011_iteration4_scale_policy"
+            == "0012_pilot_auth_provenance"
         )
     engine.dispose()
 

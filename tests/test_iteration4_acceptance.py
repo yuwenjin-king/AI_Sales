@@ -917,7 +917,7 @@ def test_r06_migration_0010_to_0011_backfills_feedback_and_clamps_limit(tmp_path
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            == "0011_iteration4_scale_policy"
+            == "0012_pilot_auth_provenance"
         )
         assert conn.execute(text("SELECT daily_limit FROM outbound_policy WHERE tenant_id=1")).scalar() == 20
         fb = conn.execute(
@@ -1020,3 +1020,308 @@ def test_r02_pilot_check_cli_aligns_with_unified_gate(tmp_path, monkeypatch):
     r5 = runner.invoke(build_cli(str(db_path)), ["pilot-check", "--tenant-id", "3", "--json-output"])
     assert r5.exit_code == 0, r5.output
     assert json.loads(r5.output)["gate_2_single_tenant_controlled_live_email_pilot"]["decision"] == "HOLD"
+
+
+def test_f01_local_rules_authorized_tenant_cannot_send_model_assisted_drafts(client, monkeypatch):
+    """F01: A tenant authorized ONLY for local_rules_approved must never send model-assisted drafts."""
+    from ai_sales.services.ai import assistant as assistant_service
+    from ai_sales.services.ai import copilot as copilot_service
+
+    ws = register(client, "f01-admin@example.org", "仅本地规则试点企业")
+    tid = ws["tenant"]
+    monkeypatch.setenv("SALES_SMTP_TENANT", str(tid))
+    monkeypatch.setenv("SALES_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SALES_SMTP_FROM", "local@example.org")
+    monkeypatch.setenv(
+        "SALES_MODEL_PROVIDERS",
+        json.dumps(
+            {
+                "mock-llm": {
+                    "url": "https://example.invalid/chat",
+                    "model": "mock-llm",
+                    "key_env": "",
+                    "max_output_tokens": 512,
+                }
+            }
+        ),
+    )
+
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        set_pilot_authorization(
+            conn,
+            tenant_id=tid,
+            approved=True,
+            mode="local_rules_approved",
+            reason="仅批准本地规则发信试点",
+            actor="op@example.org",
+        )
+    assert post(
+        client, "/api/v1/outbound-policy", daily_limit="20", whitelist="@f01.example.com"
+    ).status_code == 200
+    assert post(client, "/api/v1/workflow", at_time="09:00", gap="7", live="on").status_code == 200
+
+    import_csv(
+        client,
+        [
+            ("本地客户", "甲", "local@f01.example.com", "2020-01-01", "演示"),
+            ("模型生成客户", "乙", "model-gen@f01.example.com", "2020-01-01", "演示"),
+            ("模型规划客户", "丙", "model-plan@f01.example.com", "2020-01-01", "演示"),
+            ("降级拦截客户", "丁", "downgrade@f01.example.com", "2020-01-01", "演示"),
+            ("缺少来源客户", "戊", "unknown@f01.example.com", "2020-01-01", "演示"),
+        ],
+    )
+    scan(client)
+
+    sent: list[str] = []
+    monkeypatch.setattr(delivery_service, "smtp", lambda row, **kw: sent.append(row["recipient"]))
+
+    # 1. Pure local-rule draft MUST succeed under local_rules_approved
+    t_local = task_id_for(client, "local@f01.example.com")
+    assert post(
+        client,
+        f"/api/v1/tasks/{t_local}/approve",
+        version=1,
+        subject="本地主题",
+        body="本地正文",
+        confirm="yes",
+        sender="local@example.org",
+    ).status_code == 200
+    assert delivery_service.dispatch(client.app.state.engine) is True
+    assert sent == ["local@f01.example.com"]
+
+    t_unknown = task_id_for(client, "unknown@f01.example.com")
+    db_exec(client, "DELETE FROM insight WHERE task_id=:tid", tid=t_unknown)
+    denied = post(
+        client,
+        f"/api/v1/tasks/{t_unknown}/approve",
+        version=1,
+        subject="缺少来源",
+        body="需要重新生成",
+        confirm="yes",
+        sender="local@example.org",
+    )
+    assert denied.status_code == 409 and "来源不明" in denied.json()["message"]
+
+    # 2. Switch workspace default model to mock-llm and regenerate t_gen -> model_assisted=1
+    rev1 = int(db_one(client, "SELECT revision FROM workspace WHERE id=:id", id=tid)["revision"])
+    assert post(client, "/api/v1/model", model="mock-llm", revision=rev1).status_code == 200
+    monkeypatch.setattr(
+        assistant_service,
+        "invoke",
+        lambda *_a, **_kw: json.dumps(
+            {
+                "subject": "模型生成主题",
+                "body": "模型生成的邮件正文内容。",
+                "summary": "模型摘要",
+                "recommendation": "模型建议",
+            },
+            ensure_ascii=False,
+        ),
+    )
+    t_gen = task_id_for(client, "model-gen@f01.example.com")
+    v_gen = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_gen)["version"])
+    assert post(client, f"/api/v1/tasks/{t_gen}/generate", version=v_gen).status_code == 200
+    assert (
+        int(db_one(client, "SELECT model_assisted FROM task WHERE id=:id", id=t_gen)["model_assisted"])
+        == 1
+    )
+
+    # Approval MUST be rejected (409) under local_rules_approved
+    v_gen = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_gen)["version"])
+    blk_gen = post(
+        client,
+        f"/api/v1/tasks/{t_gen}/approve",
+        version=v_gen,
+        subject="模型生成主题",
+        body="模型生成的邮件正文内容。",
+        confirm="yes",
+        sender="local@example.org",
+    )
+    assert blk_gen.status_code == 409 and "仅本地规则" in blk_gen.json()["message"]
+
+    # Manual edit of a model-assisted draft MUST NOT clear model_assisted
+    assert post(
+        client,
+        f"/api/v1/tasks/{t_gen}/draft",
+        version=v_gen,
+        subject="手动微调主题",
+        body="手动微调后的模型草稿正文。",
+    ).status_code == 200
+    v_gen = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_gen)["version"])
+    blk_edit = post(
+        client,
+        f"/api/v1/tasks/{t_gen}/approve",
+        version=v_gen,
+        subject="手动微调主题",
+        body="手动微调后的模型草稿正文。",
+        confirm="yes",
+        sender="local@example.org",
+    )
+    assert blk_edit.status_code == 409 and "仅本地规则" in blk_edit.json()["message"]
+
+    # 3. Copilot model-assisted /plan marks task.model_assisted=1 and blocks approval
+    monkeypatch.setattr(
+        copilot_service,
+        "invoke",
+        lambda _ctx, _alias, sys_p, _usr: (
+            '{"intent":"demo","tools":["knowledge"]}'
+            if "销售规划员" in sys_p
+            else "请问您方便下周安排产品演示吗？"
+        ),
+    )
+    t_plan = task_id_for(client, "model-plan@f01.example.com")
+    v_plan = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_plan)["version"])
+    assert post(
+        client, f"/api/v1/tasks/{t_plan}/plan", version=v_plan, model="yes", goal="auto"
+    ).status_code == 200
+    assert (
+        int(db_one(client, "SELECT model_assisted FROM task WHERE id=:id", id=t_plan)["model_assisted"])
+        == 1
+    )
+    blk_plan = post(
+        client,
+        f"/api/v1/tasks/{t_plan}/approve",
+        version=v_plan,
+        subject="主题",
+        body="正文",
+        confirm="yes",
+        sender="local@example.org",
+    )
+    assert blk_plan.status_code == 409 and "仅本地规则" in blk_plan.json()["message"]
+
+    # 4. In-flight downgrade before Worker dispatch MUST cancel model-assisted delivery!
+    t_down = task_id_for(client, "downgrade@f01.example.com")
+    v_down = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_down)["version"])
+    assert post(client, f"/api/v1/tasks/{t_down}/generate", version=v_down).status_code == 200
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        set_pilot_authorization(
+            conn,
+            tenant_id=tid,
+            approved=True,
+            mode="blind_review_approved",
+            reason="临时升级盲评授权",
+            actor="op@example.org",
+        )
+    v_down = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_down)["version"])
+    assert post(
+        client,
+        f"/api/v1/tasks/{t_down}/approve",
+        version=v_down,
+        subject="模型主题",
+        body="模型正文",
+        confirm="yes",
+        sender="local@example.org",
+    ).status_code == 200
+    with client.app.state.engine.begin() as conn, bypass_rls(conn):
+        set_pilot_authorization(
+            conn,
+            tenant_id=tid,
+            approved=True,
+            mode="local_rules_approved",
+            reason="降级为仅本地规则",
+            actor="op@example.org",
+        )
+    assert delivery_service.dispatch(client.app.state.engine) is True
+    assert "downgrade@f01.example.com" not in sent
+    d_down = db_one(client, "SELECT status, resolution FROM delivery WHERE task_id=:tid", tid=t_down)
+    assert d_down["status"] == "cancelled" and "仅本地规则" in str(d_down["resolution"])
+
+    # 5. Switching back to local rules and regenerating t_gen clears model_assisted -> approval succeeds
+    rev2 = int(db_one(client, "SELECT revision FROM workspace WHERE id=:id", id=tid)["revision"])
+    assert post(client, "/api/v1/model", model="", revision=rev2).status_code == 200
+    v_gen = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_gen)["version"])
+    assert post(client, f"/api/v1/tasks/{t_gen}/generate", version=v_gen).status_code == 200
+    assert (
+        int(db_one(client, "SELECT model_assisted FROM task WHERE id=:id", id=t_gen)["model_assisted"])
+        == 0
+    )
+    v_gen = int(db_one(client, "SELECT version FROM task WHERE id=:id", id=t_gen)["version"])
+    assert post(
+        client,
+        f"/api/v1/tasks/{t_gen}/approve",
+        version=v_gen,
+        subject="本地重生成主题",
+        body="本地重生成正文",
+        confirm="yes",
+        sender="local@example.org",
+    ).status_code == 200
+
+
+def test_f02_legacy_blind_review_flag_never_authorizes_live_outbound(client, monkeypatch):
+    """F02: Legacy blind_review_signoff='approved' or wildcard tenant_id must NEVER authorize sends."""
+    from ai_sales.services.outbound import BLIND_REVIEW_SIGNOFF_FLAG, PILOT_AUTH_FLAG, get_pilot_authorization
+
+    ws = register(client, "f02-admin@example.org", "旧标记防越权企业")
+    tid = ws["tenant"]
+    monkeypatch.setenv("SALES_SMTP_TENANT", str(tid))
+    monkeypatch.setenv("SALES_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SALES_SMTP_FROM", "f02@example.org")
+    assert post(
+        client, "/api/v1/outbound-policy", daily_limit="20", whitelist="@f02.example.com"
+    ).status_code == 200
+    assert post(client, "/api/v1/workflow", at_time="09:00", gap="7", live="on").status_code == 200
+
+    import_csv(client, [("旧标记客户", "张总", "legacy@f02.example.com", "2020-01-01", "演示")])
+    scan(client)
+    t1 = task_id_for(client, "legacy@f02.example.com")
+
+    # 1. Inject legacy blind_review_signoff='approved' WITHOUT pilot_live_authorization
+    db_exec(
+        client,
+        "DELETE FROM system_flag WHERE key IN (:k1, :k2)",
+        k1=PILOT_AUTH_FLAG,
+        k2=BLIND_REVIEW_SIGNOFF_FLAG,
+    )
+    db_exec(
+        client,
+        "INSERT INTO system_flag(key, value, reason, updated_at, updated_by) "
+        "VALUES (:k, 'approved', '历史盲评通过记录', CURRENT_TIMESTAMP, 'legacy-ops')",
+        k=BLIND_REVIEW_SIGNOFF_FLAG,
+    )
+    with client.app.state.engine.connect() as conn:
+        auth = get_pilot_authorization(conn)
+    assert auth["approved"] is False and auth["tenant_id"] is None
+    assert client.get("/api/v1/outbound-policy").json()["pilot_authorized"] is False
+
+    blk1 = post(
+        client,
+        f"/api/v1/tasks/{t1}/approve",
+        version=1,
+        subject="主题",
+        body="正文",
+        confirm="yes",
+        sender="f02@example.org",
+    )
+    assert blk1.status_code == 409 and "试点放行授权" in blk1.json()["message"]
+    assert db_one(client, "SELECT count(*) AS n FROM delivery")["n"] == 0
+
+    # 2. Inject wildcard pilot_live_authorization (tenant_id=null) -> MUST ALSO be denied (fail-closed)
+    db_exec(
+        client,
+        "INSERT INTO system_flag(key, value, reason, updated_at, updated_by) "
+        "VALUES (:k, :v, '异常空租户授权', CURRENT_TIMESTAMP, 'legacy-ops')",
+        k=PILOT_AUTH_FLAG,
+        v=json.dumps({"approved": True, "tenant_id": None, "mode": "blind_review_approved"}),
+    )
+    with client.app.state.engine.connect() as conn:
+        auth2 = get_pilot_authorization(conn)
+    assert auth2["approved"] is False and auth2["tenant_id"] is None
+    blk2 = post(
+        client,
+        f"/api/v1/tasks/{t1}/approve",
+        version=1,
+        subject="主题",
+        body="正文",
+        confirm="yes",
+        sender="f02@example.org",
+    )
+    assert blk2.status_code == 409 and "试点放行授权" in blk2.json()["message"]
+
+    # Non-empty strings such as "false" must never count as boolean approval.
+    db_exec(
+        client,
+        "UPDATE system_flag SET value=:v WHERE key=:k",
+        k=PILOT_AUTH_FLAG,
+        v=json.dumps({"approved": "false", "tenant_id": tid, "mode": "blind_review_approved"}),
+    )
+    assert client.get("/api/v1/outbound-policy").json()["pilot_authorized"] is False

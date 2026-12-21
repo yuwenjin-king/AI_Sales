@@ -921,6 +921,7 @@ class E2E:
             )
             still = b.value_of_labeled("邮件主题")
             assert "星云科技" in still, still
+            b.wait("document.querySelector('.approve-bar input')?.disabled === false", desc="queue refreshed")
             b.js_click_button("重新生成")
             b.wait(
                 "Array.from(document.querySelectorAll('label')).some(l => "
@@ -943,8 +944,26 @@ class E2E:
         def edit_and_approve_simulated():
             b.set_labeled("邮件主题", "人工修改主题")
             b.set_labeled("邮件正文", "人工修改后的正文内容")
+            # Hold the post-save queue response to exercise stale approval protection.
+            b.eval(
+                """(() => {
+                  const original = window.fetch;
+                  window.fetch = (input, init) => {
+                    const url = typeof input === 'string' ? input : (input?.url || '');
+                    if (!url.includes('priority-queue')) return original(input, init);
+                    window.fetch = original;
+                    return new Promise(resolve => {
+                      window.releaseSavedQueue = () => resolve(original(input, init));
+                    });
+                  };
+                })()"""
+            )
             b.js_click_button("保存草稿")
             b.wait_text("草稿已保存")
+            b.wait("typeof window.releaseSavedQueue === 'function'", desc="queue refresh after save")
+            assert b.eval("document.querySelector('.approve-bar input')?.disabled"), "stale approval editor"
+            b.eval("window.releaseSavedQueue(); delete window.releaseSavedQueue;")
+            b.wait("document.querySelector('.approve-bar input')?.disabled === false", desc="fresh editor")
             b.wait(
                 "Array.from(document.querySelectorAll('label')).some(l => "
                 "l.innerText.includes('邮件主题') && "

@@ -316,6 +316,7 @@ def regenerate_task(
         ):
             raise ForbiddenError()
         source = ctx.agent["model"] or "本地规则"
+        is_model_assisted = int(bool(ctx.agent["model"]))
         assembled_body, art, steps = assemble(conn, ctx.tenant, row_dict["note"], body, program, source)
         changed = conn.execute(
             update(task)
@@ -325,7 +326,12 @@ def regenerate_task(
                 task.c.version == version,
                 task.c.state == "pending",
             )
-            .values(subject=subject, body=assembled_body, version=task.c.version + 1)
+            .values(
+                subject=subject,
+                body=assembled_body,
+                version=task.c.version + 1,
+                model_assisted=is_model_assisted,
+            )
         )
         if not changed.rowcount:
             raise ConflictError()
@@ -1002,7 +1008,8 @@ def outbound_policy_get(ctx: RequestContext = Depends(require_roles("admin"))):
     pilot_auth = get_pilot_authorization(ctx.conn)
     pilot_authorized = bool(
         pilot_auth["approved"]
-        and (pilot_auth["tenant_id"] is None or int(pilot_auth["tenant_id"]) == int(ctx.tenant))
+        and pilot_auth["tenant_id"] is not None
+        and int(pilot_auth["tenant_id"]) == int(ctx.tenant)
     )
     return serialize(
         {
