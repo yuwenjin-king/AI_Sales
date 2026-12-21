@@ -66,6 +66,9 @@ class ReviewResponse(BaseModel):
 
 
 class PlanResponse(BaseModel):
+    reply: dict[str, Any] | None = None
+    review_on: str | None = None
+    memory_candidates: list[dict[str, str]] = Field(default_factory=list)
     goal: str
     suggestion: str
     actions: list[str]
@@ -79,6 +82,15 @@ class PlanResponse(BaseModel):
     writer: str
     issues: list[str]
     requested: list[str]
+    missing_fields: list[str] = []
+    risks: list[str] = []
+    suggested_at: str = ""
+    conflicts: list[dict[str, Any]] = []
+    evidence_cards: list[dict[str, Any]] = []
+    source_coverage: dict[str, Any] = {}
+    unsubscribed: bool = False
+    prompt_version: str = "v1"
+    draft: dict[str, Any] = Field(default_factory=dict)
 
 
 class BounceWebhookPayload(BaseModel):
@@ -188,3 +200,40 @@ class WebhookTestResponse(BaseModel):
     ok: bool
     status: int | None
     error: str
+
+
+class FeedbackResponse(BaseModel):
+    item: dict[str, Any]
+    message: str
+
+
+class DraftHistoryResponse(BaseModel):
+    snapshots: list[dict[str, Any]]
+    diffs: list[dict[str, Any]]
+    latest_generated: dict[str, Any] | None = None
+    approved: dict[str, Any] | None = None
+    approved_diff: dict[str, Any] | None = None
+    retention: dict[str, Any] | None = None
+
+
+class WorkbenchMetricsResponse(BaseModel):
+    scope: str
+    reviewed_tasks: int
+    adopted_tasks: int
+    adoption_rate: float | None
+    approved_reviewed_tasks: int
+    rewrite_tasks: int
+    rewrite_rate: float | None
+    feedback_count: int
+    verdicts: dict[str, int]
+    feedback_types: dict[str, int]
+    unsubscribes: int
+    complaints: int
+    sample_sufficient: bool
+    notes: str
+
+
+class EvalReportResponse(BaseModel):
+    report: dict[str, Any]
+    comparison: dict[str, Any]
+    release_gates: dict[str, Any]

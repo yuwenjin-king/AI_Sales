@@ -12,7 +12,8 @@
 <form class="bar" action="/import" method="post" enctype="multipart/form-data">{{token()}}
 <a href="/static/customers.csv" download>下载模板 ↓</a>
 <input type="file" name="file" accept=".csv,.xlsx" required><button>确认导入</button></form></section>
-<h2>全部客户　{{customers|length}}</h2>
+<form method="get" action="/customers" class="bar"><label>搜索客户<input type="search" name="q" maxlength="100" value="{{query}}" placeholder="公司、联系人、邮箱或摘要"></label><button>搜索</button>{% if query %}<a href="/customers">清除筛选</a>{% endif %}</form>
+<h2>全部客户　{{pagination.total}}</h2>
 {% for c in customers %}
 <details><summary>{{c.company}}　 {{c.contact}}　 <small>{{c.email}}</small> <span>{{'已禁联' if c.blocked else '下次跟进 '+c.due}}</span></summary>
 <p><a href="/profile/{{c.id}}">查看客户画像、策略与商机 →</a></p>
@@ -29,12 +30,16 @@
 <h3>{{m.subject}}</h3><pre>{{m.body}}</pre>
 {% endfor %}</details>
 {% else %}<p>暂无客户，可下载模板后导入。</p>{% endfor %}
+{% if pagination.pages > 1 %}<div class="bar"><small>第 {{pagination.page}} / {{pagination.pages}} 页 · 共 {{pagination.total}} 条</small>
+{% if pagination.page > 1 %}<a href="/customers?page={{pagination.page - 1}}{% if query %}&q={{query|urlencode}}{% endif %}">上一页</a>{% endif %}
+{% if pagination.page < pagination.pages %}<a href="/customers?page={{pagination.page + 1}}{% if query %}&q={{query|urlencode}}{% endif %}">下一页</a>{% endif %}</div>{% endif %}
 {% else %}
 <div class="stats">
 {% for name,value in [('待审批',tasks|length),('已逾期',tasks|selectattr('due','lt',today)|list|length),('审批记录',messages|length),('客户总数',customers|length)] %}
 <div>{{name}}<strong>{{value}}</strong></div>{% endfor %}</div>
 <div class="grid"><section class="queue"><h2>今日跟进　<small>{{tasks|length}}</small></h2>
-{% for t in tasks %}<a href="/?task={{t.tid}}" class="{{'selected' if active.tid==t.tid}}">
+<form method="get" action="/" class="bar"><input type="search" name="q" maxlength="100" value="{{query}}" placeholder="搜索客户、联系人或邮箱" aria-label="搜索"><button class="secondary">搜索</button></form>
+{% for t in tasks %}<a href="/?task={{t.tid}}{% if query %}&q={{query|urlencode}}{% endif %}" class="{{'selected' if active.tid==t.tid}}">
 <span class="{{'late' if t.due<today}}">{{'逾期' if t.due<today else '今天'}}</span>
 <b>{{t.company}}</b><p>{{t.contact}}　·　{{t.due}}</p><small>{{t.note or '暂无沟通记录'}}</small></a>
 {% else %}<p>暂无待审批任务</p>{% endfor %}</section>
@@ -43,7 +48,7 @@
 <span>{{active.agent_name or g.agent.agent}} · {{active.source or "本地规则"}}</span><h2>{{active.company}}　{{active.contact}}</h2>
 <p class="notice">跟进依据　{{active.note or '无摘要，请先核实需求'}}<br>约定跟进日期　{{active.due}}</p>
 <a href="/profile/{{active.id}}">查看客户画像与商机 →</a>
-{% if active.citation %}<div class="notice">引用知识 · {{active.citation}}<br>{{active.excerpt}}</div>{% endif %}
+{% if active.citation %}<div class="notice">引用知识 · {{active.citation}}　<small>来源 {{active.citation_source or '未标注来源'}} · 更新 {{active.citation_updated_at or '未记录'}}</small><br>{{active.excerpt}}</div>{% endif %}
 {% if active.summary %}<p><b>{{active.summary}}</b>　{{active.recommendation}}</p>{% endif %}
 {% if g.agent.enabled %}
 <form action="/tasks/{{active.tid}}/generate" method="post" data-confirm="将替换现有草稿，未保存的编辑会丢失。是否继续？">

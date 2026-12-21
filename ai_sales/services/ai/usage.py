@@ -219,7 +219,8 @@ def reservation_estimate(
     max_output_tokens: int | None,
 ) -> int:
     """Input token estimate plus the model's maximum output tokens."""
-    input_tokens = estimate_tokens(system) + estimate_tokens(user)
+    # Conservative text allowance for multilingual prompts plus chat framing.
+    input_tokens = len(system.encode("utf-8")) + len(user.encode("utf-8")) + 64
     return input_tokens + max(0, int(max_output_tokens or COMPLETION_RESERVE_TOKENS))
 
 
@@ -338,13 +339,20 @@ def settle_reservation(
                 "latency_ms": max(0, int(latency_ms)),
                 "status": status[:24],
             }
+            if status == "unknown":
+                # No reliable receipt yet. Keep the original amount until reconciliation.
+                values.pop("total_tokens")
             if call_id:
                 values["call_id"] = call_id
             # Only a pending row is settled; created_at is intentionally left
             # untouched so a cross-month settlement stays in its original month.
             result = conn.execute(
                 update(llm_usage)
-                .where(llm_usage.c.id == reservation, llm_usage.c.status == "pending")
+                .where(
+                    llm_usage.c.id == reservation,
+                    llm_usage.c.tenant_id == tenant_id,
+                    llm_usage.c.status == "pending",
+                )
                 .values(**values)
             )
             if not result.rowcount and call_id:

@@ -370,6 +370,12 @@ export function Agents() {
               options={["专业", "亲切"]}
             />
             <input type="hidden" name="model" value={d.model} />
+            <Field
+              name="prompt_version"
+              label="提示词版本"
+              value={d.prompt_version || "v1"}
+              maxLength={32}
+            />
             <label>
               <input
                 name="enabled"
@@ -379,6 +385,20 @@ export function Agents() {
               全局启用扫描、生成与审批
             </label>
             <button>保存配置</button>
+          </Form>
+        )}
+        <p>
+          当前提示词 {d.prompt_version || "v1"}
+          {d.previous_model || d.previous_prompt_version
+            ? " · 上一版配置：模型 " +
+              (d.previous_model || "本地规则") +
+              " · 提示词 " +
+              (d.previous_prompt_version || d.prompt_version || "v1")
+            : " · 暂无上一版可回退配置"}
+        </p>
+        {admin && (d.previous_model || d.previous_prompt_version) && (
+          <Form path="agent/rollback" warning="回退到上一版模型与提示词配置？待审草稿版本会重置。">
+            <button className="soft">回退上一版配置</button>
           </Form>
         )}
       </section>

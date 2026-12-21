@@ -1,4 +1,4 @@
-"""SQLAlchemy Core schema definitions (28 tables + high-frequency composite indexes)."""
+"""SQLAlchemy Core schema definitions (30 tables + high-frequency composite indexes)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,9 @@ workspace = Table(
     Column("revision", Integer, nullable=False, server_default="1"),
     Column("timezone", String(64), nullable=False, server_default="Asia/Shanghai"),
     Column("monthly_token_limit", PK_INT, nullable=False, server_default="0"),
+    Column("prompt_version", String(32), nullable=False, server_default="v1"),
+    Column("previous_model", String(160), nullable=False, server_default=""),
+    Column("previous_prompt_version", String(32), nullable=False, server_default=""),
 )
 
 member = Table(
@@ -173,6 +176,8 @@ article = Table(
     Column("keyword", String(60), nullable=False),
     Column("content", Text, nullable=False),
     Column("published", Integer, nullable=False, server_default="0"),
+    Column("source", String(120), nullable=False, server_default="人工录入"),
+    Column("updated_at", TZDateTime(), nullable=True),
 )
 Index("ix_article_tenant_published", article.c.tenant_id, article.c.published)
 
@@ -565,3 +570,62 @@ Index(
     webhook_attempt.c.delivery_id,
     webhook_attempt.c.id,
 )
+
+# --- Iteration 2: Agent feedback & draft snapshots ---------------------------
+
+agent_feedback = Table(
+    "agent_feedback",
+    metadata,
+    Column("id", PK_INT, primary_key=True, autoincrement=True),
+    Column("tenant_id", PK_INT, ForeignKey("workspace.id"), nullable=False),
+    Column("task_id", PK_INT, nullable=False),
+    Column("customer_id", PK_INT, nullable=True),
+    Column("actor", String(255), nullable=False),
+    Column("actor_id", PK_INT, nullable=True),
+    Column("review_on", String(10), nullable=True),
+    Column("verdict", String(20), nullable=False),
+    Column("feedback_type", String(32), nullable=False, server_default=""),
+    Column("reason", Text, nullable=False, server_default=""),
+    Column("created_at", TZDateTime(), nullable=False),
+    ForeignKeyConstraint(
+        ["tenant_id", "task_id"],
+        ["task.tenant_id", "task.id"],
+        name="fk_agent_feedback_task",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "customer_id"],
+        ["customer.tenant_id", "customer.id"],
+        name="fk_agent_feedback_customer",
+    ),
+    CheckConstraint(
+        "verdict IN ('accepted','edited','rejected','manual')", name="ck_agent_feedback_verdict"
+    ),
+    CheckConstraint(
+        "feedback_type IN ('','interested','needs_time','not_interested','unsubscribed','other')",
+        name="ck_agent_feedback_type",
+    ),
+)
+Index("ix_feedback_customer", agent_feedback.c.tenant_id, agent_feedback.c.customer_id, agent_feedback.c.id)
+Index("ix_agent_feedback_task", agent_feedback.c.tenant_id, agent_feedback.c.task_id, agent_feedback.c.id)
+
+draft_snapshot = Table(
+    "draft_snapshot",
+    metadata,
+    Column("id", PK_INT, primary_key=True, autoincrement=True),
+    Column("tenant_id", PK_INT, ForeignKey("workspace.id"), nullable=False),
+    Column("task_id", PK_INT, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("kind", String(20), nullable=False, server_default="generated"),
+    Column("subject", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("source", String(200), nullable=False, server_default=""),
+    Column("author", String(255), nullable=False, server_default=""),
+    Column("created_at", TZDateTime(), nullable=False),
+    ForeignKeyConstraint(
+        ["tenant_id", "task_id"],
+        ["task.tenant_id", "task.id"],
+        name="fk_draft_snapshot_task",
+    ),
+    CheckConstraint("kind IN ('generated','saved','approved')", name="ck_draft_snapshot_kind"),
+)
+Index("ix_draft_snapshot_task", draft_snapshot.c.tenant_id, draft_snapshot.c.task_id, draft_snapshot.c.id)

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import and_, delete, insert, select
+from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.engine import Connection
 from starlette.datastructures import FormData
 
@@ -21,18 +22,22 @@ from ai_sales.core.context import (
 from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from ai_sales.core.time import utc_now
 from ai_sales.db import set_rls_tenant
-from ai_sales.db.tables import agent_run, client_memory, customer, member, task, workspace
-from ai_sales.schemas import MemoryResponse, PlanResponse, ReviewResponse
+from ai_sales.db.tables import agent_feedback, agent_run, client_memory, customer, member, task, workspace
+from ai_sales.schemas import MemoryResponse, MessageResponse, PlanResponse, ReviewResponse
 from ai_sales.services.ai.copilot import (
     MODEL_ERRORS,
     context_for,
+    knowledge_evidence,
     model_plan,
     recall,
     research,
     write_question,
 )
+from ai_sales.services.ai.followup import memory_candidates, memory_key
 from ai_sales.services.ai.policy import INTENTS, TOOLS, choose_tools, decide, review_draft
+from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import KINDS, owned_customer
+from ai_sales.services.compliance import is_unsubscribed
 
 router = APIRouter(prefix="/api/v1", tags=["Copilot"])
 
@@ -60,6 +65,8 @@ def _load_task(ctx: RequestContext, conn: Connection, tid: int, form: FormData) 
     )
     if not row or ctx.role == "manager":
         raise NotFoundError()
+    if is_unsubscribed(conn, ctx.tenant, str(row["email"]).strip().lower()):
+        raise ConflictError("客户已退订或标记拒收，停止生成外联建议")
     if not ctx.agent["enabled"] or row["version"] != form_int(form, "version"):
         raise ConflictError("任务已变化或岗位已暂停，请刷新")
     return dict(row)
@@ -116,8 +123,8 @@ def memory_post(
     ctx: RequestContext = Depends(require_sales_member),
     form: FormData = Depends(require_csrf),
 ):
-    owned_customer(ctx, cid)
     with ctx.write_tx() as conn:
+        cust = owned_customer(ctx, cid)
         if form_str(form, "action", default="") == "forget":
             mid = form_int(form, "id")
             result = conn.execute(
@@ -134,7 +141,12 @@ def memory_post(
             text_val = form_str(form, "content")
             if kind not in KINDS or not 0 < len(text_val) <= 300:
                 raise BadRequestError("请填写 1 至 300 字的客户记忆")
-            if len(recall(conn, ctx.tenant, cid, ctx.timezone)) >= 20:
+            if cust["blocked"]:
+                raise ConflictError("已禁联客户不能添加记忆")
+            existing = recall(conn, ctx.tenant, cid, ctx.timezone)
+            if any(memory_key(m["content"]) == memory_key(text_val) for m in existing):
+                raise ConflictError("已保存相同内容，请刷新客户记忆")
+            if len(existing) >= 20:
                 raise ConflictError("当前客户已保存 20 条记忆，请先移除失效内容")
             conn.execute(
                 insert(client_memory).values(
@@ -145,7 +157,79 @@ def memory_post(
                     created=utc_now(),
                 )
             )
+        record_audit_ctx(
+            ctx,
+            conn,
+            "memory_forget" if form.get("action") == "forget" else "memory_save",
+            resource=f"customer:{cid}",
+        )
     return {"items": recall(ctx.conn, ctx.tenant, cid, ctx.timezone)}
+
+
+@router.post("/tasks/{tid}/defer", response_model=MessageResponse)
+def defer_followup(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    if not ctx.user or getattr(ctx.request.state, "api_token_auth", False):
+        raise ForbiddenError("请由销售本人在工作台确认改期")
+    if form_str(form, "confirm", default="") != "yes":
+        raise BadRequestError("请确认改期")
+    try:
+        due = date.fromisoformat(form_str(form, "due")).isoformat()
+    except ValueError as exc:
+        raise BadRequestError("请选择有效复查日期") from exc
+    with ctx.write_tx() as conn:
+        cust = _recheck(ctx, conn, tid, form)
+        cid = int(cust["id"])
+        context = context_for(conn, ctx.tenant, cid, ctx.timezone)
+        reply = context["reply"]
+        if not context["review_on"] or not reply or reply["id"] != form_int(form, "feedback_id"):
+            raise ConflictError("客户反馈或联系状态已变化，请重新规划")
+        if due <= context["today"]:
+            raise BadRequestError("复查日期必须晚于今天")
+        changed = conn.execute(
+            update(task)
+            .where(
+                task.c.tenant_id == ctx.tenant,
+                task.c.id == tid,
+                task.c.version == cust["version"],
+                task.c.state == "pending",
+            )
+            .values(state="cancelled", version=task.c.version + 1)
+        )
+        if not changed.rowcount:
+            raise ConflictError()
+        updated = conn.execute(
+            update(customer)
+            .where(
+                customer.c.tenant_id == ctx.tenant,
+                customer.c.id == cid,
+                customer.c.owner == ctx.owner,
+                customer.c.blocked == 0,
+            )
+            .values(due=due)
+        )
+        if not updated.rowcount:
+            raise ConflictError()
+        conn.execute(
+            update(agent_feedback)
+            .where(
+                agent_feedback.c.tenant_id == ctx.tenant,
+                agent_feedback.c.customer_id == cid,
+                agent_feedback.c.id == reply["id"],
+            )
+            .values(review_on=due)
+        )
+        record_audit_ctx(
+            ctx,
+            conn,
+            "followup_defer",
+            resource=f"task:{tid}",
+            detail=f"feedback={reply['id']} due={due} previous_due={cust['due']}",
+        )
+    return {"message": f"已改至 {due} 复查。到期扫描后将生成新的待审草稿。"}
 
 
 @router.post("/tasks/{tid}/review", response_model=ReviewResponse)
@@ -178,9 +262,10 @@ def run_agent(
     requested = list(TOOLS)
     source = "本地规划"
 
+    prompt_version = str(ctx.agent.get("prompt_version") or "v1")
     if external and not context["hold"]:
         try:
-            proposal, requested = model_plan(ctx, alias, note, goal)
+            proposal, requested = model_plan(ctx, alias, note, goal, prompt_version=prompt_version)
             source = alias
         except MODEL_ERRORS:
             source = "模型不可用或计划无效，已回退本地"
@@ -189,7 +274,16 @@ def run_agent(
 
     tools = choose_tools(requested, goal if goal != "auto" else proposal, context, note)
     evidence = research(ctx.conn, ctx.tenant, cust, tools, context, ctx.timezone)
-    decision = decide(note, goal, proposal, context, evidence, context["today"])
+    knowledge = knowledge_evidence(evidence)
+    conflicts = knowledge["conflicts"]
+    decision = decide(
+        note,
+        goal,
+        proposal,
+        context,
+        {**evidence, "conflicts": conflicts},
+        context["today"],
+    )
     intent = decision["intent"]
     label, question = INTENTS[intent]
     checks = decision["checks"]
@@ -200,12 +294,14 @@ def run_agent(
 
     if context["hold"]:
         question, writer = "", "暂缓联系"
+    elif context["unsubscribed"]:
+        question, writer = "", "停止外联"
     elif decision["focus"]:
         question, writer = decision["focus"], "本地专项问句"
     elif proposal and (intent == proposal or goal != "auto"):
         # Never send goals inferred solely from private evidence back to the provider.
         try:
-            question = write_question(ctx, alias, note, intent)
+            question = write_question(ctx, alias, note, intent, prompt_version=prompt_version)
             writer = "模型撰写"
         except MODEL_ERRORS:
             writer = "本地撰写"
@@ -218,6 +314,8 @@ def run_agent(
         "规划 · " + (INTENTS[proposal][0] if proposal else "本地规则"),
         f"客户研究 · 读取 {len(context['memory'])} 条记忆",
     ]
+    if context["reply"]:
+        trace.append("本地补查 · 客户反馈")
     trace += [("工具 · " if t in requested else "本地补查 · ") + TOOLS[t] for t in tools]
     trace += ["目标 · " + label, writer, f"复核 · {len(checks) + len(issues)} 项提醒", "等待销售确认"]
 
@@ -237,6 +335,7 @@ def run_agent(
             )
         )
 
+    hold = context["hold"] or ("客户已退订或标记拒收，停止外联建议。" if context["unsubscribed"] else "")
     return {
         "goal": label,
         "suggestion": question,
@@ -244,11 +343,27 @@ def run_agent(
         "checks": checks,
         "source": source,
         "memory": context["memory"],
+        "reply": context["reply"],
+        "review_on": context["review_on"],
+        "memory_candidates": memory_candidates(note, context["memory"]),
         "evidence": evidence,
         "trace": trace,
         "reasons": decision["reasons"],
-        "hold": context["hold"],
+        "hold": hold,
         "writer": writer,
         "issues": issues,
         "requested": requested,
+        "missing_fields": decision["missing_fields"],
+        "risks": decision["risks"],
+        "suggested_at": decision["suggested_at"],
+        "conflicts": conflicts,
+        "evidence_cards": knowledge["evidence_cards"],
+        "source_coverage": knowledge["source_coverage"],
+        "unsubscribed": context["unsubscribed"],
+        "prompt_version": prompt_version,
+        "draft": {
+            "subject": str(cust["subject"]),
+            "body": str(cust["body"]),
+            "version": int(cust["version"]),
+        },
     }

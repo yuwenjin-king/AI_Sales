@@ -1,5 +1,5 @@
-import {Memory} from "./copilot";
-import React, { useState } from "react";
+import {Memory, FeedbackBox} from "./copilot";
+import React, { useEffect, useState } from "react";
 import {
   useApp,
   Field,
@@ -10,9 +10,14 @@ import {
   labels,
   Empty,
   Pager,
+  fetchJson,
 } from "./common";
 export function Dashboard() {
   const { page: p } = useApp();
+  const [metrics, setMetrics] = useState(null);
+  useEffect(() => {
+    fetchJson("workbench/metrics").then(setMetrics).catch(() => {});
+  }, []);
   const sums = (k) => p.summary.reduce((a, b) => a + b[k], 0);
   return (
     <>
@@ -62,6 +67,20 @@ export function Dashboard() {
           <a href="#deals">查看销售漏斗 →</a>
         </section>
       </div>
+      {metrics && (
+        <section>
+          <h2>试点反馈与采纳指标</h2>
+          <p>
+            已评审任务 {metrics.reviewed_tasks} · 保留主要草稿并提交审批 {metrics.adopted_tasks} · 采纳率{" "}
+            {metrics.adoption_rate == null ? "—" : (metrics.adoption_rate * 100).toFixed(1) + "%"} ·
+            重写率 {metrics.rewrite_rate == null ? "—" : (metrics.rewrite_rate * 100).toFixed(1) + "%"} ·
+            退订 {metrics.unsubscribes} · 投诉 {metrics.complaints}
+          </p>
+          {!metrics.sample_sufficient && (
+            <small>样本不足 50 条已评审任务，仅记录观察值，不据此声称采纳率达标。</small>
+          )}
+        </section>
+      )}
       <section>
         <h2>跟进负荷</h2>
         <Table
@@ -73,14 +92,30 @@ export function Dashboard() {
   );
 }
 export function Customers() {
-  const { page: p, admin } = useApp(),
-    [q, query] = useState("");
-  const rows = p.customers.filter((c) =>
-    [c.company, c.contact, c.email]
-      .join(" ")
-      .toLowerCase()
-      .includes(q.toLowerCase()),
-  );
+  const { page: p, admin } = useApp();
+  const initial = () =>
+    new URLSearchParams(location.hash.split("?")[1] || "").get("q") || "";
+  const [q, query] = useState(initial);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(location.hash.split("?")[1] || "");
+      if ((params.get("q") || "") === q) return;
+      if (q) params.set("q", q);
+      else params.delete("q");
+      params.delete("page");
+      const next = "customers" + (params.toString() ? "?" + params.toString() : "");
+      if (location.hash.slice(1) !== next) location.hash = next;
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [q]);
+  const rows = q
+    ? p.customers.filter((c) =>
+        [c.company, c.contact, c.email, c.note]
+          .join(" ")
+          .toLowerCase()
+          .includes(q.toLowerCase()),
+      )
+    : p.customers;
   return (
     <>
       <details>
@@ -103,7 +138,7 @@ export function Customers() {
         onChange={(e) => query(e.target.value)}
       />
       <div className="line">
-        <p>共 {rows.length} 位客户</p>
+        <p>共 {p.pagination?.total ?? rows.length} 位客户</p>
         <div>
           <a href="/api/v1/customers/export" download>
             导出我的客户 CSV ↓
@@ -176,7 +211,7 @@ export function Customers() {
             ))}
         </details>
       ))}
-      <Pager meta={p.pagination} base="customers" />
+      <Pager meta={p.pagination} base={"customers" + (q ? "?q=" + encodeURIComponent(q) : "")} />
     </>
   );
 }
@@ -387,7 +422,7 @@ export function Profile() {
   );
 }
 export function Outbox() {
-  const { page: p } = useApp();
+  const { page: p, run, busy } = useApp();
   return (
     <>
       <p>受理不代表送达。结果未知时先向邮件服务商核对，再人工确认。</p>
@@ -405,6 +440,18 @@ export function Outbox() {
           </p>
           <pre>{m.body}</pre>
           {m.resolution}
+          <FeedbackBox taskId={m.task_id} />
+          {m.status === "queued" && (
+            <button className="soft" disabled={busy} onClick={() => {
+              if (confirm("撤销排队并返回工作台？改稿后需要重新审批。")) {
+                run("tasks/" + m.task_id + "/draft", {
+                  subject: m.subject, body: m.body, version: m.version,
+                });
+              }
+            }}>
+              撤销并改稿
+            </button>
+          )}
           {["unknown", "queued"].includes(m.status) && (
             <Form path="outbox" warning="请确认已核实邮件状态，继续处理？">
               <input type="hidden" name="id" value={m.task_id} />

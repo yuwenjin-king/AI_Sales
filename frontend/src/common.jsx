@@ -137,6 +137,7 @@ export async function fetchJson(path, options) {
 export function Pager({ meta, base }) {
   if (!meta || meta.pages <= 1) return null;
   const page = meta.page || 1;
+  const sep = base.includes("?") ? "&" : "?";
   return (
     <div className="line pager">
       <small>
@@ -144,7 +145,7 @@ export function Pager({ meta, base }) {
       </small>
       <div className="btn-group">
         {page > 1 ? (
-          <a className="btn-secondary" href={`#${base}?page=${page - 1}`}>
+          <a className="btn-secondary" href={`#${base}${sep}page=${page - 1}`}>
             上一页
           </a>
         ) : (
@@ -153,7 +154,7 @@ export function Pager({ meta, base }) {
           </button>
         )}
         {page < meta.pages ? (
-          <a className="btn-secondary" href={`#${base}?page=${page + 1}`}>
+          <a className="btn-secondary" href={`#${base}${sep}page=${page + 1}`}>
             下一页
           </a>
         ) : (

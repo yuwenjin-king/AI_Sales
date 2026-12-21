@@ -9,6 +9,7 @@ const EVENT_LABELS = {
 
 export function Governance() {
   const { data, run, busy, admin } = useApp();
+  const [unresolved, setUnresolved] = useState([]);
   const [usage, setUsage] = useState(null);
   const [audit, setAudit] = useState({ items: [], pagination: { page: 1, pages: 1, total: 0 } });
   const [actionFilter, setActionFilter] = useState("");
@@ -20,10 +21,12 @@ export function Governance() {
       setErr("");
       const qs = new URLSearchParams({ page: String(page), page_size: "20" });
       if (action.trim()) qs.set("action", action.trim());
-      const [u, a] = await Promise.all([
+      const [u, a, pending] = await Promise.all([
         fetchJson("usage"),
         fetchJson("audit?" + qs),
+        admin ? fetchJson("usage/unresolved") : null,
       ]);
+      setUnresolved(pending?.items || []);
       setUsage(u);
       setAudit(a);
     } catch (e) {
@@ -56,7 +59,7 @@ export function Governance() {
               调用异常<strong>{usage.errors}</strong>
             </div>
             <div>
-              累计消耗 Token<strong>{usage.total_tokens.toLocaleString()}</strong>
+              本月 Token（含预留）<strong>{usage.total_tokens.toLocaleString()}</strong>
             </div>
             <div>
               平均响应延迟<strong>{usage.avg_latency_ms} ms</strong>
@@ -104,6 +107,31 @@ export function Governance() {
             )}
           </div>
         </>
+      )}
+
+      {admin && unresolved.length > 0 && (
+        <section>
+          <h2>模型用量待核账（{usage?.unknown_reservations}）</h2>
+          <p>按最早未核对记录显示，最多 50 条。请先核实供应商账单，确认未计费才填写两个 0。</p>
+          {unresolved.map((row) => (
+            <details key={row.id}>
+              <summary>
+                {new Date(row.created_at).toLocaleString()} · {row.model} · {row.purpose} · 预留 {row.total_tokens} Token
+              </summary>
+              <p>调用编号 {row.call_id}</p>
+              <form onSubmit={async (e) => {
+                e.preventDefault();
+                if (!confirm("已核对供应商账单？本次核账将写入审计日志，提交后不能重复修改。")) return;
+                await run("usage/" + row.id + "/reconcile", new FormData(e.currentTarget), true);
+                await refresh();
+              }}>
+                <label>输入 Token<input name="prompt_tokens" type="number" min="0" required /></label>
+                <label>输出 Token<input name="completion_tokens" type="number" min="0" required /></label>
+                <button disabled={busy}>确认核账</button>
+              </form>
+            </details>
+          ))}
+        </section>
       )}
 
       <section>

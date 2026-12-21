@@ -17,10 +17,12 @@ from ai_sales.core.errors import BadRequestError, NotFoundError
 from ai_sales.core.time import utc_now
 from ai_sales.db import upsert
 from ai_sales.db.tables import (
+    agent_feedback,
     client_memory,
     customer,
     deal,
     delivery,
+    draft_snapshot,
     insight,
     member,
     message,
@@ -32,6 +34,7 @@ from ai_sales.db.tables import (
 from ai_sales.services.ai.assistant import local_draft
 from ai_sales.services.common import FIELDS, cite, invalidate_customer_contacts
 from ai_sales.services.compliance import record_unsubscribe
+from ai_sales.services.workbench import capture_snapshot
 from ai_sales.services.workflow import assemble, plan, record
 
 
@@ -155,6 +158,17 @@ def scan(
             tid = int(inserted[0])
             conn.execute(
                 insert(insight).values(task_id=tid, source="本地规则", summary=topic, recommendation=step)
+            )
+            capture_snapshot(
+                conn,
+                tenant_id,
+                tid,
+                1,
+                kind="generated",
+                subject=subject,
+                body=body,
+                source="本地规则",
+                author=name or owner,
             )
             record(conn, tenant_id, tid, 1, program, steps)
             cite(conn, tid, art)
@@ -313,11 +327,32 @@ def erase_customer_pii(conn: Connection, tenant_id: int, cid: int) -> None:
     )
     conn.execute(delete(portrait).where(portrait.c.tenant_id == tenant_id, portrait.c.customer_id == cid))
     task_ids = select(task.c.id).where(task.c.tenant_id == tenant_id, task.c.customer_id == cid)
+    # Draft history and free-text replies can contain copies of the original CRM data.
+    conn.execute(
+        delete(draft_snapshot).where(
+            draft_snapshot.c.tenant_id == tenant_id, draft_snapshot.c.task_id.in_(task_ids)
+        )
+    )
+    conn.execute(
+        update(agent_feedback)
+        .where(agent_feedback.c.tenant_id == tenant_id, agent_feedback.c.task_id.in_(task_ids))
+        .values(reason="", review_on=None)
+    )
+    conn.execute(
+        update(task)
+        .where(task.c.tenant_id == tenant_id, task.c.customer_id == cid)
+        .values(subject="[已擦除]", body="[已按合规要求擦除]")
+    )
+    conn.execute(
+        update(delivery).where(delivery.c.task_id.in_(task_ids))
+        .values(recipient=placeholder_email, content_digest="")
+    )
     conn.execute(
         update(message)
         .where(message.c.tenant_id == tenant_id, message.c.task_id.in_(task_ids))
         .values(
             recipient=placeholder_email,
+            subject="[已擦除]",
             body="[已按合规要求擦除]",
             content_digest="",
             subject_digest="",

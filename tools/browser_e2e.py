@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 def urlparse_str(url: str):
     return urlparse(str(url or ""))
 
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -152,6 +153,7 @@ class LocalTLSSMTP:
         warnings.filterwarnings("ignore", category=DeprecationWarning)
         import asyncore
         import smtpd
+
         cert = directory / "smtp-cert.pem"
         key = directory / "smtp-key.pem"
         subprocess.run(
@@ -213,6 +215,7 @@ class LocalTLSSMTP:
 
         self.server = TLSServer(("127.0.0.1", 0), None)
         self.port = int(self.server.socket.getsockname()[1])
+
         def loop_guard() -> None:
             with contextlib.suppress(OSError):
                 asyncore.loop(timeout=0.1)
@@ -331,12 +334,15 @@ class Browser:
         self.call("Page.enable")
         self.call("Runtime.enable")
         self.call("DOM.enable")
-        self.call("Emulation.setDeviceMetricsOverride", {
-            "width": 1440,
-            "height": 1000,
-            "deviceScaleFactor": 1,
-            "mobile": False,
-        })
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": 1440,
+                "height": 1000,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            },
+        )
         self.call(
             "Page.addScriptToEvaluateOnNewDocument",
             {"source": "window.confirm = () => true;"},
@@ -384,8 +390,10 @@ class Browser:
         self.call("Page.navigate", {"url": url})
         target_path = urlparse(url).path
         wait_until(
-            lambda: self.eval("document.readyState") == "complete"
-            and urlparse_str(self.eval("location.href")).path == target_path,
+            lambda: (
+                self.eval("document.readyState") == "complete"
+                and urlparse_str(self.eval("location.href")).path == target_path
+            ),
             timeout=15,
             desc=f"page load {url}",
         )
@@ -409,15 +417,18 @@ class Browser:
         self.eval(f"location.hash = {json.dumps('#' + route)}")
 
     def js_click_button(self, text: str, *, exact: bool = False) -> str:
-        expression = """(() => {
-          const needle = %s;
+        expression = """(() => {{
+          const needle = {};
           const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-            (%s ? b.innerText.trim() === needle : b.innerText.includes(needle)) && !b.disabled);
-          if (!btn) return {ok: false, seen: Array.from(document.querySelectorAll('button')).map(b => b.innerText.trim())};
+            ({} ? b.innerText.trim() === needle : b.innerText.includes(needle)) && !b.disabled);
+          if (!btn) return {{
+            ok: false,
+            seen: Array.from(document.querySelectorAll('button')).map(b => b.innerText.trim())
+          }};
           btn.scrollIntoView();
           btn.click();
-          return {ok: true, text: btn.innerText.trim()};
-        })()""" % (
+          return {{ok: true, text: btn.innerText.trim()}};
+        }})()""".format(
             json.dumps(text),
             "true" if exact else "false",
         )
@@ -427,48 +438,50 @@ class Browser:
         return str(res["text"])
 
     def set_labeled(self, label: str, value: str) -> None:
-        expression = """(() => {
+        expression = f"""(() => {{
           const label = Array.from(document.querySelectorAll('label')).find((l) =>
-            (l.innerText || '').includes(%s));
-          if (!label) return {ok: false, reason: 'label'};
+            (l.innerText || '').includes({json.dumps(label)}));
+          if (!label) return {{ok: false, reason: 'label'}};
           const el = label.querySelector('input, textarea, select');
-          if (!el) return {ok: false, reason: 'control'};
+          if (!el) return {{ok: false, reason: 'control'}};
           const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
             : el.tagName === 'SELECT' ? HTMLSelectElement.prototype
             : HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-          setter.call(el, %s);
-          el.dispatchEvent(new Event('input', {bubbles: true}));
-          el.dispatchEvent(new Event('change', {bubbles: true}));
-          return {ok: true};
-        })()""" % (json.dumps(label), json.dumps(value))
+          setter.call(el, {json.dumps(value)});
+          el.dispatchEvent(new Event('input', {{bubbles: true}}));
+          el.dispatchEvent(new Event('change', {{bubbles: true}}));
+          return {{ok: true}};
+        }})()"""
         res = self.eval(expression)
         if not res or not res.get("ok"):
             raise AssertionError(f"could not fill label {label!r}: {res}")
 
     def value_of_labeled(self, label: str) -> str:
-        expression = """(() => {
+        expression = f"""(() => {{
           const label = Array.from(document.querySelectorAll('label')).find((l) =>
-            (l.innerText || '').includes(%s));
+            (l.innerText || '').includes({json.dumps(label)}));
           if (!label) return null;
           const el = label.querySelector('input, textarea, select');
           return el ? el.value : null;
-        })()""" % json.dumps(label)
+        }})()"""
         return str(self.eval(expression) or "")
 
     def set_search(self, value: str, *, aria_label: str | None = None) -> None:
         selector = (
-            f'input[aria-label={json.dumps(aria_label, ensure_ascii=False)}]' if aria_label else 'input[type="search"]'
+            f"input[aria-label={json.dumps(aria_label, ensure_ascii=False)}]"
+            if aria_label
+            else 'input[type="search"]'
         )
-        expression = """(() => {
-          const el = document.querySelector(%s);
+        expression = f"""(() => {{
+          const el = document.querySelector({json.dumps(selector)});
           if (!el) return false;
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-          setter.call(el, %s);
-          el.dispatchEvent(new Event('input', {bubbles: true}));
-          el.dispatchEvent(new Event('change', {bubbles: true}));
+          setter.call(el, {json.dumps(value)});
+          el.dispatchEvent(new Event('input', {{bubbles: true}}));
+          el.dispatchEvent(new Event('change', {{bubbles: true}}));
           return true;
-        })()""" % (json.dumps(selector), json.dumps(value))
+        }})()"""
         if not self.eval(expression):
             raise AssertionError(f"search input not found: {selector}")
 
@@ -486,15 +499,15 @@ class Browser:
         self.eval("document.querySelectorAll('details').forEach((d) => { d.open = true; });")
 
     def click_checkbox_in_label(self, label_text: str) -> None:
-        expression = """(() => {
+        expression = f"""(() => {{
           const label = Array.from(document.querySelectorAll('label')).find((l) =>
-            (l.innerText || '').includes(%s));
-          if (!label) return {ok: false, reason: 'label'};
+            (l.innerText || '').includes({json.dumps(label_text)}));
+          if (!label) return {{ok: false, reason: 'label'}};
           const box = label.querySelector('input[type="checkbox"]');
-          if (!box) return {ok: false, reason: 'checkbox'};
+          if (!box) return {{ok: false, reason: 'checkbox'}};
           if (!box.checked) box.click();
-          return {ok: true, checked: box.checked};
-        })()""" % json.dumps(label_text)
+          return {{ok: true, checked: box.checked}};
+        }})()"""
         res = self.eval(expression)
         if not res or not res.get("ok"):
             raise AssertionError(f"checkbox for {label_text!r} not found: {res}")
@@ -780,7 +793,9 @@ class E2E:
             assert "星云科技" in still, still
             b.js_click_button("重新生成")
             b.wait(
-                f"(() => {{ const el = Array.from(document.querySelectorAll('label')).find(l => l.innerText.includes('邮件主题'))?.querySelector('input'); return el && el.value === {json.dumps('AI 生成主题')}; }})()",
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && "
+                f"l.querySelector('input')?.value === {json.dumps('AI 生成主题')})",
                 timeout=15,
                 desc="AI generated subject",
             )
@@ -801,7 +816,9 @@ class E2E:
             b.js_click_button("保存草稿")
             b.wait_text("草稿已保存")
             b.wait(
-                f"(() => {{ const el = Array.from(document.querySelectorAll('label')).find(l => l.innerText.includes('邮件主题'))?.querySelector('input'); return el && el.value === {json.dumps('人工修改主题')}; }})()",
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && "
+                f"l.querySelector('input')?.value === {json.dumps('人工修改主题')})",
                 desc="saved draft subject persisted",
             )
             b.click_approve_checkbox()
@@ -814,9 +831,7 @@ class E2E:
             b.open_details()
             b.wait_text("zhang@example.com")
             shot = b.screenshot("05-outbox-simulated")
-            rows = self.sql(
-                "SELECT state, version, subject FROM task WHERE customer_id = 1"
-            )
+            rows = self.sql("SELECT state, version, subject FROM task WHERE customer_id = 1")
             message = self.sql(
                 "SELECT subject, recipient, approver, invalidated_at FROM message WHERE task_id = 1"
             )
@@ -846,6 +861,13 @@ class E2E:
             b.wait_text("task_approve")
             b.wait_text("task_draft_edit")
             b.wait_text("customer_unsubscribe")
+            b.wait_text("模型用量待核账")
+            b.open_details()
+            b.set_labeled("输入 Token", "20")
+            b.set_labeled("输出 Token", "18")
+            b.js_click_button("确认核账")
+            b.wait_text("usage_reconcile")
+            assert self.sql("SELECT total_tokens FROM llm_usage WHERE status='reconciled'")[0][0] == 38
             audit_shot = b.screenshot("07-audit")
             set_placeholder = """(() => {
               const el = document.querySelector('input[placeholder*="按动作过滤"]');
@@ -860,9 +882,7 @@ class E2E:
             b.js_click_button("筛选")
             b.wait_text("共 1 条记录")
             assert "task_approve" in b.text()
-            actions = self.sql(
-                "SELECT action FROM audit_log WHERE tenant_id = 3 ORDER BY id"
-            )
+            actions = self.sql("SELECT action FROM audit_log WHERE tenant_id = 3 ORDER BY id")
             return {
                 "unsubscribe": "退订页显示退订已完成，客户标记已禁联",
                 "audit_actions": [row[0] for row in actions],
@@ -898,7 +918,8 @@ class E2E:
                 })()"""
             )
             b.wait(
-                "Array.from(document.querySelectorAll('label')).some(l => l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('海风贸易'))",
+                "Array.from(document.querySelectorAll('label')).some(l => "
+                "l.innerText.includes('邮件主题') && l.querySelector('input')?.value.includes('海风贸易'))",
                 desc="live task editor selected",
             )
             b.click_approve_checkbox()
@@ -909,6 +930,18 @@ class E2E:
             assert len(self.smtp.messages) == 0, "worker down: message must not be sent yet"
             queued = self.sql("SELECT status FROM delivery ORDER BY task_id DESC LIMIT 1")
             assert queued and queued[0][0] == "queued", queued
+
+            b.open_details()
+            b.js_click_button("撤销并改稿")
+            b.wait_text("批准并提交真实邮件")
+            assert "海风贸易" in b.value_of_labeled("邮件主题")
+            assert self.sql("SELECT status FROM delivery")[0][0] == "cancelled"
+            b.set_labeled("邮件主题", "海风贸易二次确认")
+            b.click_approve_checkbox()
+            b.js_click_button("批准并提交真实邮件")
+            b.wait_text("等待发送")
+            b.wait_text("海风贸易二次确认")
+            assert self.sql("SELECT count(*) FROM delivery WHERE status='queued'")[0][0] == 1
 
             worker2 = self.spawn_worker("worker-2")
             wait_until(
@@ -939,6 +972,49 @@ class E2E:
             }
 
         self.record_case("A6-07", "Worker 重启后恢复已提交的真实投递", worker_restart_live_delivery)
+
+        def feedback_review():
+            assert self.model is not None and self.smtp is not None
+            before = len(self.model.requests)
+            customer_file = self.tmp / "review.csv"
+            customer_file.write_text(
+                "公司,联系人,邮箱,跟进日期,沟通摘要\n"
+                "远山科技,王总,review@example.com,2020-01-03,希望了解权限管理\n",
+                encoding="utf-8",
+            )
+            b.hash("customers")
+            b.wait_text("批量导入客户")
+            b.open_details()
+            b.set_file_input(customer_file)
+            b.js_click_button("确认导入")
+            b.wait_text("远山科技")
+            b.js_click_button("扫描到期客户")
+            b.wait_text("扫描完成，新增 1 条草稿")
+            b.hash("desk")
+            b.wait_text("生成跟进计划")
+            b.wait_text("远山科技")
+            b.js_click_button("生成跟进计划")
+            b.wait_text("确认记住")
+            b.js_click_button("确认记住")
+            b.wait_text("客户记忆 · 1")
+            b.open_details()
+            b.set_labeled("反馈类型", "needs_time")
+            b.js_click_button("标记已采纳")
+            b.wait_text("反馈已记录")
+            b.js_click_button("生成跟进计划")
+            b.wait_text("确认改期")
+            assert "将建议插入正文" not in b.text()
+            due = b.value_of_labeled("复查日期")
+            assert due
+            shot = b.screenshot("feedback-review")
+            b.js_click_button("确认改期")
+            b.wait_text("已改至 " + due)
+            assert self.sql("SELECT due FROM customer WHERE email='review@example.com'")[0][0] == due
+            assert self.sql("SELECT count(*) FROM task WHERE state='pending'")[0][0] == 0
+            assert len(self.model.requests) == before and len(self.smtp.messages) == 1
+            return {"review_on": due, "external_calls": 0, "screenshot": shot}
+
+        self.record_case("AG-01", "本地规划、确认记忆与客户反馈改期", feedback_review)
 
         def idor_cross_tenant():
             b.js_click_button("退出登录")
@@ -979,9 +1055,7 @@ class E2E:
                 await_promise=True,
             )
             assert result["status"] in (403, 404), result
-            cross = self.sql(
-                "SELECT subject, approver, tenant_id FROM message WHERE task_id = 1"
-            )
+            cross = self.sql("SELECT subject, approver, tenant_id FROM message WHERE task_id = 1")
             assert len(cross) == 1 and cross[0][0] == "人工修改主题", cross
             return {
                 "other_tenant": other_tenant,

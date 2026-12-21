@@ -19,11 +19,11 @@ from ai_sales.core.context import RequestContext
 from ai_sales.core.metrics import observe_llm
 from ai_sales.services.ai.model_connection import credentials, saved_ids
 from ai_sales.services.ai.usage import (
-    COMPLETION_RESERVE_TOKENS,
     BudgetExceededError,
     estimate_tokens,
     model_max_output_tokens,
     new_call_id,
+    reservation_estimate,
     reserve_monthly_budget,
     settle_reservation,
 )
@@ -115,14 +115,7 @@ def models(ctx: RequestContext) -> list[str]:
     return list(dict.fromkeys([*saved_ids(ctx.conn, ctx.tenant), *providers()]))
 
 
-def _extract_tokens(body: dict[str, Any], system: str, user: str, reply: str) -> tuple[int, int, int]:
-    usage = body.get("usage")
-    if isinstance(usage, dict):
-        prompt = int(usage.get("prompt_tokens") or 0)
-        completion = int(usage.get("completion_tokens") or 0)
-        total = int(usage.get("total_tokens") or (prompt + completion))
-        if total > 0:
-            return prompt, completion, total
+def _estimate_usage(system: str, user: str, reply: str) -> tuple[int, int, int]:
     prompt = estimate_tokens(system + "\n" + user)
     completion = estimate_tokens(reply)
     return prompt, completion, prompt + completion
@@ -145,24 +138,32 @@ def chat(
     reservation: int | None = None,
     call_id: str | None = None,
     timeout: float = 60.0,
+    max_output_tokens: int | None = None,
+    monthly_limit: int = 0,
+    tz_name: str | None = None,
 ) -> str:
     call_id = call_id or new_call_id()
     endpoint_key = f"{url}|{model}"
-    if breaker is not None and breaker.is_open(endpoint_key):
-        observe_llm(model, "circuit_open", 0.0)
+    start = monotonic()
+
+    def settle(status: str, counts: tuple[int, int, int] = (0, 0, 0)) -> None:
         settle_reservation(
             engine,
             reservation,
             tenant_id=tenant_id,
             model=model,
             purpose=purpose,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
-            latency_ms=0,
-            status="circuit_open",
+            prompt_tokens=counts[0],
+            completion_tokens=counts[1],
+            total_tokens=counts[2],
+            latency_ms=int((monotonic() - start) * 1000),
+            status=status,
             call_id=call_id,
         )
+
+    if breaker is not None and breaker.is_open(endpoint_key):
+        observe_llm(model, "circuit_open", 0.0)
+        settle("circuit_open")
         raise CircuitOpenError("模型服务连续异常已触发熔断，请稍后重试")
 
     if cache is not None:
@@ -170,29 +171,18 @@ def chat(
         try:
             calls, _ = cache.pipeline().incr(key).expire(key, 120).execute()
         except redis.RedisError as exc:
+            settle("limiter_unavailable")
             raise RateLimitError("无法校验调用额度") from exc
         if calls > rpm:
             observe_llm(model, "rate_limited", 0.0)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=0,
-                status="rate_limited",
-                call_id=call_id,
-            )
+            settle("rate_limited")
             raise RateLimitError("调用超过每分钟上限")
 
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
 
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system},
@@ -200,9 +190,31 @@ def chat(
         ],
     }
 
-    start = monotonic()
+    if max_output_tokens is not None:
+        payload["max_tokens"] = max_output_tokens
+
     attempts = max(1, retries + 1)
     for attempt in range(attempts):
+        if attempt:
+            sleep(0.25 * (2 ** (attempt - 1)))
+            # A gateway error may conceal an already billed upstream request.
+            # Retain its hold and admit a separate attempt against remaining funds.
+            call_id = new_call_id()
+            if monthly_limit > 0:
+                if engine is None or max_output_tokens is None:
+                    raise BudgetExceededError("无法为重试预留额度")
+                with engine.begin() as conn:
+                    reservation = reserve_monthly_budget(
+                        conn,
+                        tenant_id,
+                        monthly_limit,
+                        tz_name,
+                        reservation_estimate(system=system, user=user, max_output_tokens=max_output_tokens),
+                        model=model,
+                        purpose=purpose,
+                        call_id=call_id,
+                    )
+        start = monotonic()
         try:
             response = requests.post(
                 url,
@@ -211,126 +223,56 @@ def chat(
                 allow_redirects=False,
                 json=payload,
             )
-        except requests.Timeout:
-            elapsed = monotonic() - start
+        except requests.RequestException as exc:
             if breaker is not None:
                 breaker.record_failure(endpoint_key)
-            observe_llm(model, "timeout", elapsed)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=int(elapsed * 1000),
-                status="timeout",
-                call_id=call_id,
-            )
-            raise
-        except requests.ConnectionError:
-            if attempt + 1 < attempts:
-                sleep(0.25 * (2**attempt))
+            timed_out = isinstance(exc, requests.Timeout)
+            observe_llm(model, "timeout" if timed_out else "error", monotonic() - start)
+            settle("unknown")
+            if isinstance(exc, requests.ConnectionError) and not timed_out and attempt + 1 < attempts:
                 continue
-            elapsed = monotonic() - start
-            if breaker is not None:
-                breaker.record_failure(endpoint_key)
-            observe_llm(model, "error", elapsed)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=int(elapsed * 1000),
-                status="connection_error",
-                call_id=call_id,
-            )
             raise
-
-        if 300 <= response.status_code < 400:
-            elapsed = monotonic() - start
-            observe_llm(model, "error", elapsed)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=int(elapsed * 1000),
-                status=f"http_{response.status_code}",
-                call_id=call_id,
-            )
-            raise requests.HTTPError(response=response)
-        if response.status_code in _TRANSIENT_STATUS and attempt + 1 < attempts:
-            sleep(0.25 * (2**attempt))
-            continue
-
-        if response.status_code >= 400:
-            elapsed = monotonic() - start
-            if breaker is not None and response.status_code in _BREAKER_STATUS:
-                breaker.record_failure(endpoint_key)
-            observe_llm(model, "error", elapsed)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=int(elapsed * 1000),
-                status=f"http_{response.status_code}",
-                call_id=call_id,
-            )
-            response.raise_for_status()
 
         elapsed = monotonic() - start
+        if response.status_code >= 300:
+            code = response.status_code
+            observe_llm(model, "error", elapsed)
+            settle("unknown" if code >= 500 or code == 408 else f"http_{code}")
+            if code in _TRANSIENT_STATUS and attempt + 1 < attempts:
+                continue
+            if breaker is not None and code in _BREAKER_STATUS:
+                breaker.record_failure(endpoint_key)
+            if code < 400:
+                raise requests.HTTPError(response=response)
+            response.raise_for_status()
+
+        counts = None
         try:
             body = response.json()
-            content = str(body["choices"][0]["message"]["content"])
-        except (ValueError, KeyError, IndexError, TypeError):
+            if not isinstance(body, dict):
+                raise ValueError("模型响应格式无效")
+            if isinstance(body.get("usage"), dict):
+                usage = body["usage"]
+                values = tuple(
+                    int(usage.get(k) or 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+                )
+                if min(values) >= 0 and max(values) > 0:
+                    counts = (values[0], values[1], max(values[2], values[0] + values[1]))
+            content = body["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("模型返回空内容")
+        except (ValueError, KeyError, IndexError, TypeError, OverflowError):
             observe_llm(model, "error", elapsed)
-            settle_reservation(
-                engine,
-                reservation,
-                tenant_id=tenant_id,
-                model=model,
-                purpose=purpose,
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0,
-                latency_ms=int(elapsed * 1000),
-                status="bad_response",
-                call_id=call_id,
-            )
+            if counts is not None:
+                settle("bad_response", counts)
+            else:
+                settle("unknown")
             raise
         if breaker is not None:
             breaker.record_success(endpoint_key)
-        prompt_t, completion_t, total_t = _extract_tokens(body, system, user, content)
+        prompt_t, completion_t, total_t = counts or _estimate_usage(system, user, content)
         observe_llm(model, "ok", elapsed, prompt_tokens=prompt_t, completion_tokens=completion_t)
-        settle_reservation(
-            engine,
-            reservation,
-            tenant_id=tenant_id,
-            model=model,
-            purpose=purpose,
-            prompt_tokens=prompt_t,
-            completion_tokens=completion_t,
-            total_tokens=total_t,
-            latency_ms=int(elapsed * 1000),
-            status="ok",
-            call_id=call_id,
-        )
+        settle("ok", (prompt_t, completion_t, total_t))
         log.debug(
             "model=%s tenant=%s ok latency=%.2fs tokens=%d",
             model,
@@ -352,11 +294,7 @@ def invoke(ctx: RequestContext, alias: str, system: str, user: str, *, purpose: 
     if limit > 0 and max_output is None:
         observe_llm(alias, "budget_unknown_output", 0.0)
         raise BudgetExceededError("该模型未配置最大输出 Token，硬限额下禁止调用")
-    estimated = (
-        estimate_tokens(system)
-        + estimate_tokens(user)
-        + int(max_output if max_output is not None else COMPLETION_RESERVE_TOKENS)
-    )
+    estimated = reservation_estimate(system=system, user=user, max_output_tokens=max_output)
     call_id = new_call_id()
     try:
         # Atomic reservation: concurrent requests cannot both pass the budget check.
@@ -406,4 +344,7 @@ def invoke(ctx: RequestContext, alias: str, system: str, user: str, *, purpose: 
         reservation=reservation,
         call_id=call_id,
         timeout=float(ctx.settings.model_timeout),
+        max_output_tokens=max_output,
+        monthly_limit=limit,
+        tz_name=ctx.timezone,
     )

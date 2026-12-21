@@ -28,6 +28,13 @@ export function Knowledge() {
               type="textarea"
               maxLength={500}
             />
+            <Field
+              name="source"
+              label="资料来源"
+              maxLength={120}
+              optional
+              placeholder="例如：产品手册 2026"
+            />
             <button>保存草稿</button>
           </Form>
         </details>
@@ -38,13 +45,20 @@ export function Knowledge() {
           <h3>
             {a.title} · {a.published ? "已发布" : "草稿"}
           </h3>
-          <small>关键词　{a.keyword}</small>
+          <small>
+            关键词　{a.keyword}　·　来源　{a.source || "人工录入"}　·　更新　
+            {a.updated_at || "未记录"}
+          </small>
           <pre>{a.content}</pre>
           {admin && (
             <Form
               path="knowledge"
               warning="更新会拦截旧版排队邮件。下架会撤销引用该资料的草稿，是否继续？"
             >
+              <label>
+                资料来源
+                <input name="source" defaultValue={a.source || ""} maxLength={120} />
+              </label>
               <button name="id" value={a.id}>
                 {a.published ? "下架" : "发布"}
               </button>

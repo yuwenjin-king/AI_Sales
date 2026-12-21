@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-# Direct tenant-owned tables with a tenant_id column.
+# Frozen schema for migration 0002. Later revisions enable RLS when creating their own tables.
 TENANT_TABLES: tuple[str, ...] = (
     "customer",
     "task",

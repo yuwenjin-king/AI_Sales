@@ -22,6 +22,7 @@ from ai_sales.db.tables import member, operator, workspace
 from ai_sales.evals.runner import run_evals
 from ai_sales.services.ai.model_connection import rotate_all
 from ai_sales.services.integrations import rotate_webhook_secrets
+from ai_sales.services.recovery import run_recovery_drill
 
 
 def _runtime_engine(settings, database: str | None):
@@ -132,6 +133,39 @@ def build_cli(database: str | None = None) -> click.Group:
                 click.echo(f"  [FAIL] {failure['suite']}.{failure['case']}: {failure['detail']}")
         if not report["ok"]:
             raise click.ClickException("存在未通过的 AI 安全或策略评测用例")
+
+    @cli.command("recovery-drill")
+    @click.option("--workdir", default="instance/recovery-drill", help="存放备份与隔离恢复副本的目录")
+    @click.option("--restore-url", default=None, help="PostgreSQL 隔离恢复目标数据库 URL")
+    @click.option("--json-output", "as_json", is_flag=True, help="输出 JSON 格式演练报告")
+    @click.option("--output", "output", default=None, help="同时将 JSON 报告写入文件")
+    def recovery_drill_cmd(workdir: str, restore_url: str | None, as_json: bool, output: str | None) -> None:
+        """在隔离副本中执行备份恢复并核对客户、审批、退订、投递与审计。"""
+        settings = load_settings()
+        url = settings.resolved_db_url(database)
+        try:
+            report = run_recovery_drill(url, workdir, restore_url=restore_url)
+        except Exception as exc:  # noqa: BLE001 - surface actionable CLI error
+            raise click.ClickException(f"恢复演练失败：{exc}") from exc
+        if output:
+            from pathlib import Path
+
+            target = Path(output)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if as_json:
+            click.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            click.echo(
+                f"恢复演练{'通过' if report['ok'] else '失败'}: {report['scope']} "
+                f"备份 {report['backup_ms']}ms 恢复 {report['restore_ms']}ms "
+                f"核对 {len(report['tables_verified'])} 张表"
+            )
+            if report["mismatched_tables"]:
+                click.echo("  不一致表: " + ", ".join(report["mismatched_tables"]))
+            click.echo("  外发动作: 0（演练未启动 Web/Worker/SMTP/模型网关）")
+        if not report["ok"]:
+            raise click.ClickException("恢复副本与备份时点不一致")
 
     @cli.command("create-tenant")
     @click.argument("company")

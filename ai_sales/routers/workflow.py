@@ -69,6 +69,7 @@ from ai_sales.services.common import (
     invalidate_workspace,
 )
 from ai_sales.services.delivery import finish
+from ai_sales.services.workbench import capture_snapshot, rollback_agent_config
 from ai_sales.services.workflow import (
     assemble,
     branch,
@@ -84,6 +85,7 @@ from ai_sales.services.workflow import (
 router = APIRouter(tags=["Workflow & Operations"])
 
 _TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+_PROMPT_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
 # --- Digital employee & specialists ------------------------------------------
@@ -122,14 +124,25 @@ def agent_post(
     name = form_str(form, "agent")
     tone = form_str(form, "tone")
     model = form_str(form, "model", default="", strip=False)
+    prompt_version = form_str(
+        form, "prompt_version", default=str(ctx.agent.get("prompt_version") or "v1")
+    )
     tz_val = form_str(form, "timezone", default=ctx.timezone)
     if (
         not 0 < len(name) <= 40
         or tone not in ("专业", "亲切")
         or model not in ["", *available]
+        or not _PROMPT_VERSION_RE.fullmatch(prompt_version)
         or not valid_timezone(tz_val)
     ):
         raise BadRequestError()
+
+    previous_model = str(ctx.agent.get("previous_model") or "")
+    previous_prompt = str(ctx.agent.get("previous_prompt_version") or "")
+    if model != str(ctx.agent.get("model") or ""):
+        previous_model = str(ctx.agent.get("model") or "")
+    if prompt_version != str(ctx.agent.get("prompt_version") or "v1"):
+        previous_prompt = str(ctx.agent.get("prompt_version") or "v1")
 
     with ctx.write_tx() as conn:
         conn.execute(
@@ -139,6 +152,9 @@ def agent_post(
                 agent=name,
                 tone=tone,
                 model=model,
+                prompt_version=prompt_version,
+                previous_model=previous_model,
+                previous_prompt_version=previous_prompt,
                 enabled=int(form_bool(form, "enabled")),
                 timezone=tz_val,
                 revision=workspace.c.revision + 1,
@@ -154,9 +170,36 @@ def agent_post(
             conn,
             "agent_update",
             resource=f"workspace:{ctx.tenant}",
-            detail=f"enabled={int(form_bool(form, 'enabled'))} model={model or 'local'} tz={tz_val}",
+            detail=(
+                f"enabled={int(form_bool(form, 'enabled'))} model={model or 'local'} "
+                f"prompt={prompt_version} tz={tz_val}"
+            ),
         )
     flash(ctx.request, "设置已更新。已有草稿保留，重新生成后应用新配置。")
+    return redirect_or_json(ctx, "/agent")
+
+
+@router.post("/agent/rollback", include_in_schema=False)
+@router.post("/api/v1/agent/rollback")
+def agent_rollback(
+    ctx: RequestContext = Depends(require_roles("admin")),
+    _form: FormData = Depends(require_csrf),
+):
+    with ctx.write_tx() as conn:
+        result = rollback_agent_config(conn, ctx.tenant)
+        invalidate_workspace(conn, ctx.tenant)
+        after = result["after"]
+        record_audit_ctx(
+            ctx,
+            conn,
+            "agent_rollback",
+            resource=f"workspace:{ctx.tenant}",
+            detail=(
+                f"model={after['model'] or 'local'} prompt={after['prompt_version']} "
+                f"previous_model={after['previous_model'] or 'local'}"
+            ),
+        )
+    flash(ctx.request, "已回退到上一版模型与提示词配置，待审草稿已重置版本。")
     return redirect_or_json(ctx, "/agent")
 
 
@@ -272,7 +315,19 @@ def regenerate_task(
         if not changed.rowcount:
             raise ConflictError()
         invalidate_task_approvals(conn, ctx.tenant, tid, reason="draft_regenerated")
-        record(conn, ctx.tenant, tid, int(version) + 1, program, steps)  # type: ignore[arg-type]
+        new_version = int(row["version"]) + 1
+        capture_snapshot(
+            conn,
+            ctx.tenant,
+            tid,
+            new_version,
+            kind="generated",
+            subject=subject,
+            body=assembled_body,
+            source=source,
+            author=ctx.owner,
+        )
+        record(conn, ctx.tenant, tid, new_version, program, steps)
         cite(conn, tid, art)
         conn.execute(
             upsert(
@@ -417,10 +472,19 @@ def knowledge_post(
     with ctx.write_tx() as conn:
         if "id" in form:
             aid = form_int(form, "id")
+            source = form_str(form, "source", default="", strip=False).strip()
+            if len(source) > 120:
+                raise BadRequestError()
+            values: dict[str, Any] = {
+                "published": 1 - article.c.published,
+                "updated_at": utc_now(),
+            }
+            if source:
+                values["source"] = source
             result = conn.execute(
                 update(article)
                 .where(article.c.tenant_id == ctx.tenant, article.c.id == aid)
-                .values(published=1 - article.c.published)
+                .values(**values)
             )
             if not result.rowcount:
                 raise NotFoundError()
@@ -435,10 +499,23 @@ def knowledge_post(
             title = form_str(form, "title")
             keyword = form_str(form, "keyword")
             content = form_str(form, "content")
-            if not (0 < len(title) <= 60 and 0 < len(keyword) <= 30 and 0 < len(content) <= 500):
+            source = form_str(form, "source", default="人工录入") or "人工录入"
+            if not (
+                0 < len(title) <= 60
+                and 0 < len(keyword) <= 30
+                and 0 < len(content) <= 500
+                and len(source) <= 120
+            ):
                 raise BadRequestError()
             conn.execute(
-                insert(article).values(tenant_id=ctx.tenant, title=title, keyword=keyword, content=content)
+                insert(article).values(
+                    tenant_id=ctx.tenant,
+                    title=title,
+                    keyword=keyword,
+                    content=content,
+                    source=source,
+                    updated_at=utc_now(),
+                )
             )
     return redirect_or_json(ctx, "/knowledge")
 
@@ -514,7 +591,8 @@ def outbox_post(
             raise ConflictError()
         now_utc = utc_now()
         resolution = f"{ctx.owner} · {format_local(now_utc, ctx.timezone)}"
-        finish(conn, dict(row), status, now_utc, resolution, tz_name=ctx.timezone)
+        if not finish(conn, dict(row), status, now_utc, resolution, tz_name=ctx.timezone):
+            raise ConflictError("投递状态已变更，请刷新发件箱核对")
     return redirect_or_json(ctx, "/outbox")
 
 

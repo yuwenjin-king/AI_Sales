@@ -6,7 +6,7 @@ from time import monotonic
 
 import requests
 from fastapi import APIRouter, Depends
-from sqlalchemy import delete, update
+from sqlalchemy import delete
 from starlette.datastructures import FormData
 
 from ai_sales.core.context import (
@@ -19,7 +19,7 @@ from ai_sales.core.context import (
 )
 from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError
 from ai_sales.core.metrics import observe_llm
-from ai_sales.db.tables import model_connection, workspace
+from ai_sales.db.tables import model_connection
 from ai_sales.routers.workspace import MODEL_SCENARIOS
 from ai_sales.schemas import MessageResponse, ModelSettingsResponse, ModelTestResponse
 from ai_sales.services.ai.assistant import draft_fields
@@ -36,15 +36,15 @@ from ai_sales.services.ai.model_connection import (
 )
 from ai_sales.services.ai.policy import INTENTS, TOOLS
 from ai_sales.services.ai.usage import (
-    COMPLETION_RESERVE_TOKENS,
     BudgetExceededError,
-    estimate_tokens,
     model_max_output_tokens,
     new_call_id,
+    reservation_estimate,
     reserve_monthly_budget,
 )
 from ai_sales.services.audit import record_audit_ctx
 from ai_sales.services.common import invalidate_workspace
+from ai_sales.services.workbench import update_model_setting
 
 router = APIRouter(prefix="/api/v1", tags=["Models"])
 
@@ -60,7 +60,7 @@ def choose_model(
     if form_int(form, "revision") != ctx.agent["revision"]:
         raise ConflictError("配置已更新，请刷新")
     with ctx.write_tx() as conn:
-        conn.execute(update(workspace).where(workspace.c.id == ctx.tenant).values(model=choice))
+        update_model_setting(conn, ctx.tenant, str(ctx.agent["model"] or ""), choice)
         invalidate_workspace(conn, ctx.tenant)
         record_audit_ctx(
             ctx, conn, "model_select", resource=f"workspace:{ctx.tenant}", detail=f"model={choice or 'local'}"
@@ -117,11 +117,7 @@ def test_model(
         if limit > 0 and max_output is None:
             observe_llm(model, "budget_unknown_output", 0.0)
             raise BudgetExceededError("该模型未配置最大输出 Token，硬限额下禁止调用")
-        estimated = (
-            estimate_tokens(prompt)
-            + estimate_tokens(note)
-            + int(max_output if max_output is not None else COMPLETION_RESERVE_TOKENS)
-        )
+        estimated = reservation_estimate(system=prompt, user=note, max_output_tokens=max_output)
         call_id = new_call_id()
         try:
             reservation = reserve_monthly_budget(
@@ -152,6 +148,9 @@ def test_model(
             reservation=reservation,
             call_id=call_id,
             timeout=float(ctx.settings.model_timeout),
+            max_output_tokens=max_output,
+            monthly_limit=limit,
+            tz_name=ctx.timezone,
         )
 
     try:
@@ -228,7 +227,7 @@ def save_models(
                 testing=ctx.app.state.testing,
                 test_key=ctx.app.state.test_model_key,
             )
-            conn.execute(update(workspace).where(workspace.c.id == ctx.tenant).values(model=model))
+            update_model_setting(conn, ctx.tenant, str(ctx.agent["model"] or ""), model)
             invalidate_workspace(conn, ctx.tenant)
             record_audit_ctx(
                 ctx,
@@ -253,7 +252,7 @@ def remove_models(
         raise ConflictError("配置已更新，请刷新")
     with ctx.write_tx() as conn:
         if ctx.agent["model"] in saved_ids(conn, ctx.tenant):
-            conn.execute(update(workspace).where(workspace.c.id == ctx.tenant).values(model=""))
+            update_model_setting(conn, ctx.tenant, str(ctx.agent["model"] or ""), "")
         conn.execute(delete(model_connection).where(model_connection.c.tenant_id == ctx.tenant))
         invalidate_workspace(conn, ctx.tenant)
         record_audit_ctx(ctx, conn, "model_connection_remove", resource=f"workspace:{ctx.tenant}")

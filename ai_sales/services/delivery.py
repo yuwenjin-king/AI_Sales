@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from ai_sales.config import Settings, load_settings
 from ai_sales.core.context import smtp_sender, valid_address
+from ai_sales.core.errors import ConflictError
 from ai_sales.core.keys import master_keys
 from ai_sales.core.metrics import observe_delivery
 from ai_sales.core.time import tz_for, utc_now
@@ -70,15 +71,18 @@ def enqueue(
         "content_digest": content_digest,
         "sender_config_version": sender_config_version,
     }
-    conn.execute(
-        upsert(
-            conn,
-            delivery,
-            values,
-            index_elements=["task_id"],
-            update_cols=list(values.keys()),
-        )
+    inserted = conn.execute(
+        upsert(conn, delivery, values, index_elements=["task_id"], do_nothing=True)
     )
+    if not inserted.rowcount:
+        revived = conn.execute(
+            update(delivery)
+            .where(delivery.c.task_id == tid, delivery.c.status.in_(("cancelled", "failed")))
+            .values(**values)
+        )
+        if not revived.rowcount:
+            raise ConflictError("投递已开始或状态已变更，不能重复排队")
+
 
 
 def smtp(row: dict[str, Any], *, settings: Settings | None = None, secret: bytes | str = b"") -> None:
@@ -120,12 +124,18 @@ def finish(
     stamp: datetime,
     resolution: str | None = None,
     tz_name: str | None = None,
-) -> None:
-    conn.execute(
+) -> bool:
+    changed = conn.execute(
         update(delivery)
-        .where(delivery.c.task_id == row["task_id"])
+        .where(
+            delivery.c.task_id == row["task_id"],
+            delivery.c.status == row["status"],
+            delivery.c.reference == row["reference"],
+        )
         .values(status=status, updated=stamp, resolution=resolution)
     )
+    if not changed.rowcount:
+        return False
     if status in ("accepted", "failed", "unknown", "cancelled"):
         observe_delivery(status)
     if status == "accepted":
@@ -140,6 +150,7 @@ def finish(
             )
             .values(due=next_due)
         )
+    return True
 
 
 def schedule(engine_or_conn: Engine | Connection, stamp: datetime | None = None) -> int:
@@ -357,19 +368,14 @@ def dispatch(
             ):
                 finish(conn, row_dict, "cancelled", now_utc, resolution="发送前复核未通过")
                 return None, True
-            finish(conn, row_dict, "sending", now_utc)
+            if not finish(conn, row_dict, "sending", now_utc):
+                return None, True
+            row_dict["status"] = "sending"
             return row_dict, True
 
     def _finalize(conn: Connection, row_dict: dict[str, Any], status: str) -> None:
         with bypass_rls(conn):
-            still_sending = conn.execute(
-                select(delivery.c.task_id).where(
-                    delivery.c.task_id == row_dict["task_id"],
-                    delivery.c.status == "sending",
-                )
-            ).first()
-            if still_sending:
-                finish(conn, row_dict, status, utc_now())
+            finish(conn, row_dict, status, utc_now())
 
     if isinstance(engine_or_conn, Engine):
         with engine_or_conn.begin() as conn:

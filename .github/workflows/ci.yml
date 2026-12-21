@@ -44,7 +44,7 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
       - name: Lint & Typecheck
         run: |
-          ruff check ai_sales tests migrations
+          ruff check ai_sales tests migrations tools
           mypy ai_sales
       - name: Run Offline AI Policy & Safety Evals
         run: python -m ai_sales.cli eval

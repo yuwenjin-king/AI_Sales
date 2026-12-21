@@ -73,7 +73,7 @@ def test_legacy_sqlite_upgrades_in_place(tmp_path):
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         rows = conn.execute(text("SELECT company, owner FROM customer")).fetchall()
         tz = conn.execute(text("SELECT timezone, monthly_token_limit FROM workspace WHERE id=1")).first()
-    assert version == "0007_iteration1_hardening"
+    assert version == "0009_feedback_review"
     assert rows == [("远山科技", "founder@example.org")]
     assert tuple(tz) == ("Asia/Shanghai", 0)
     assert inspector.has_table("api_token")
@@ -96,7 +96,7 @@ def test_legacy_upgrade_handles_empty_version_table(tmp_path):
     run_migrations(engine)  # must not raise "table already exists"
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert version == "0007_iteration1_hardening"
+    assert version == "0009_feedback_review"
     engine.dispose()
 
 
@@ -179,7 +179,7 @@ def test_upgrade_from_0005_to_head_and_repeated_noop(tmp_path):
                 )
             ).first()
         )
-    assert version == "0007_iteration1_hardening"
+    assert version == "0009_feedback_review"
     assert event_id == "legacy-1"
     assert has_attempts
 

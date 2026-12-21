@@ -312,10 +312,7 @@ def test_address_change_and_transfer_invalidate_old_approval(app, monkeypatch):
             email="new-address@example.com",
         )
         assert changed.status_code == 302
-        assert (
-            db_one(admin, "SELECT email FROM customer WHERE id = 1")["email"]
-            == "new-address@example.com"
-        )
+        assert db_one(admin, "SELECT email FROM customer WHERE id = 1")["email"] == "new-address@example.com"
         msg = db_one(
             admin,
             "SELECT invalidated_at, recipient, invalidation_reason FROM message WHERE task_id = 1",
@@ -341,16 +338,17 @@ def test_address_change_and_transfer_invalidate_old_approval(app, monkeypatch):
         post(admin, "/import", file=(io.BytesIO(raw.encode()), "second.csv"))
         post(admin, "/scan")
         second = db_one(admin, "SELECT id, version FROM task WHERE customer_id = 2")
-        assert approve_live(
-            admin,
-            version=second["version"],
-            subject="交接前",
-            body="正文",
-            path=f"/api/v1/tasks/{second['id']}/approve",
-        ).status_code == 200
         assert (
-            post(admin, "/api/v1/customers/2/transfer", to_member_id=target_id).status_code == 200
+            approve_live(
+                admin,
+                version=second["version"],
+                subject="交接前",
+                body="正文",
+                path=f"/api/v1/tasks/{second['id']}/approve",
+            ).status_code
+            == 200
         )
+        assert post(admin, "/api/v1/customers/2/transfer", to_member_id=target_id).status_code == 200
         msg2 = db_one(
             admin,
             "SELECT invalidated_at, invalidation_reason FROM message WHERE task_id = :t",
@@ -391,9 +389,7 @@ def test_transaction_rollback_leaves_no_approval_delivery_audit_or_event(app, mo
         assert task["state"] == "pending" and task["version"] == 1
         for table in ("message", "delivery", "webhook_delivery"):
             assert int(db_one(admin, f"SELECT count(*) AS n FROM {table}")["n"]) == 0
-        audit_n = db_one(
-            admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'"
-        )["n"]
+        audit_n = db_one(admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'")["n"]
         assert int(audit_n) == 0
 
         # Restoring the outbox writer lets the same approval succeed atomically.
@@ -403,9 +399,7 @@ def test_transaction_rollback_leaves_no_approval_delivery_audit_or_event(app, mo
         assert int(db_one(admin, "SELECT count(*) AS n FROM message")["n"]) == 1
         assert int(db_one(admin, "SELECT count(*) AS n FROM delivery")["n"]) == 1
         assert int(db_one(admin, "SELECT count(*) AS n FROM webhook_delivery")["n"]) == 1
-        audit_n = db_one(
-            admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'"
-        )["n"]
+        audit_n = db_one(admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'")["n"]
         assert int(audit_n) == 1
 
 
@@ -478,9 +472,7 @@ def test_concurrent_double_click_creates_one_approval_and_delivery(app, monkeypa
         assert statuses == [200, 409]
         assert int(db_one(admin, "SELECT count(*) AS n FROM message WHERE task_id = 1")["n"]) == 1
         assert int(db_one(admin, "SELECT count(*) AS n FROM delivery WHERE task_id = 1")["n"]) == 1
-        audit_n = db_one(
-            admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'"
-        )["n"]
+        audit_n = db_one(admin, "SELECT count(*) AS n FROM audit_log WHERE action = 'task_approve'")["n"]
         assert int(audit_n) == 1
     finally:
         for c in clients:
@@ -690,9 +682,7 @@ def test_polling_worker_drains_email_and_webhook_queues(app, monkeypatch):
 def test_sender_config_never_falls_back_to_another_tenant(app, monkeypatch):
     from ai_sales.core.context import smtp_sender
 
-    with TestClient(app, follow_redirects=False) as first, TestClient(
-        app, follow_redirects=False
-    ) as second:
+    with TestClient(app, follow_redirects=False) as first, TestClient(app, follow_redirects=False) as second:
         register(first, email="admin@example.org", company="第一企业")
         register(second, email="other@example.org", company="第二企业")
         enable_live(first, monkeypatch, tenant=3, gap=4)
@@ -721,9 +711,9 @@ def test_sender_config_never_falls_back_to_another_tenant(app, monkeypatch):
         )
         assert res.status_code == 400
         assert int(db_one(second, "SELECT count(*) AS n FROM message WHERE tenant_id = 4")["n"]) == 0
-        deliveries = db_one(
-            second, "SELECT count(*) AS n FROM delivery WHERE task_id = :tid", tid=task_id
-        )["n"]
+        deliveries = db_one(second, "SELECT count(*) AS n FROM delivery WHERE task_id = :tid", tid=task_id)[
+            "n"
+        ]
         assert int(deliveries) == 0
 
 
@@ -873,9 +863,7 @@ def test_budget_settlement_is_idempotent_and_keeps_original_month(client):
     )
     assert row["total_tokens"] == 50 and row["status"] == "ok"
     assert row["prompt_tokens"] == 30 and row["completion_tokens"] == 20
-    usage_n = db_one(
-        client, "SELECT count(*) AS n FROM llm_usage WHERE call_id = 'reservation-1'"
-    )["n"]
+    usage_n = db_one(client, "SELECT count(*) AS n FROM llm_usage WHERE call_id = 'reservation-1'")["n"]
     assert int(usage_n) == 1
     assert row["created_at"] == old_month or str(row["created_at"]).startswith(str(old_month)[:10])
     with engine.connect() as conn, bypass_rls(conn):
@@ -957,7 +945,7 @@ def test_probe_respects_budget_and_metrics_expose_pending_and_unknown(client, mo
     assert "ai_sales_llm_unknown_reservations 0.0" in text_body
 
 
-def test_ai_budget_retry_and_timeout_settle_reservation_once(client, monkeypatch):
+def test_ai_budget_retry_reserves_each_attempt_once(client, monkeypatch):
     monkeypatch.setenv("SALES_MODEL_URL", "https://example.invalid/chat/completions")
     monkeypatch.setenv("SALES_MODELS", "qwen3.8-omni-flash")
     monkeypatch.setenv("SALES_MODEL_RETRIES", "1")
@@ -985,5 +973,111 @@ def test_ai_budget_retry_and_timeout_settle_reservation_once(client, monkeypatch
     res = post(client, "/api/v1/tasks/1/generate", version=1)
     assert res.status_code == 200 and res.json()["location"] == "/?task=1"
     assert len(attempts) == 2
-    rows = db_rows(client, "SELECT status, call_id FROM llm_usage WHERE tenant_id = 3")
-    assert len(rows) == 1 and rows[0]["status"] == "ok" and rows[0]["call_id"]
+    rows = db_rows(
+        client, "SELECT status, call_id, total_tokens FROM llm_usage WHERE tenant_id = 3 ORDER BY id"
+    )
+    assert [r["status"] for r in rows] == ["unknown", "ok"]
+    assert rows[0]["call_id"] != rows[1]["call_id"]
+    assert rows[0]["total_tokens"] >= 8192
+
+
+def test_worker_claim_during_edit_preserves_accepted_delivery(client, monkeypatch):
+    register(client)
+    enable_live(client, monkeypatch)
+    prepare(client)
+    assert approve_live(client).status_code == 200
+    version = db_one(client, "SELECT version FROM task WHERE id=1")["version"]
+    state = client.app.state
+    sent = []
+    original = workspace_router.invalidate_task_approvals
+
+    def claim_before_invalidation(*args, **kwargs):
+        assert delivery_service.dispatch(state.engine, settings=state.settings, secret=state.secret_key)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(delivery_service, "smtp", lambda *args, **kwargs: sent.append(1))
+    monkeypatch.setattr(workspace_router, "invalidate_task_approvals", claim_before_invalidation)
+    result = post(client, "/api/v1/tasks/1/draft", version=version, subject="改稿", body="待确认")
+    assert result.status_code == 409
+    assert db_one(client, "SELECT state FROM task WHERE id=1")["state"] == "approved"
+    assert db_one(client, "SELECT status FROM delivery WHERE task_id=1")["status"] == "accepted"
+    assert db_one(client, "SELECT invalidated_at FROM message WHERE task_id=1")["invalidated_at"] is None
+    assert approve_live(client, version=version).status_code == 409
+    assert sent == [1]
+
+
+def test_old_draft_conflicts_with_replacement_pending_task(client, monkeypatch):
+    register(client)
+    enable_live(client, monkeypatch)
+    prepare(client)
+    assert approve_live(client).status_code == 200
+    version = db_one(client, "SELECT version FROM task WHERE id=1")["version"]
+    assert post(client, "/outbox", id=1, status="cancelled").status_code == 302
+    post(client, "/scan")
+    result = post(client, "/api/v1/tasks/1/draft", version=version, subject="旧任务", body="改稿")
+    assert result.status_code == 409
+    assert db_one(client, "SELECT id FROM task WHERE state='pending'")["id"] == 2
+
+
+@pytest.mark.parametrize("scenario", ["timeout", "bad_response", "retry_over_budget"])
+def test_uncertain_usage_retained_and_reconciled_once(client, monkeypatch, scenario):
+    from ai_sales.services.ai.gateway import chat
+
+    register(client)
+    calls = []
+
+    def mock_provider(url, **kwargs):
+        calls.append(kwargs["json"]["max_tokens"])
+        if scenario == "timeout":
+            raise requests.Timeout()
+        response = requests.Response()
+        response.status_code = 503 if scenario == "retry_over_budget" else 200
+        response._content = b"{}"
+        return response
+
+    monkeypatch.setattr(requests, "post", mock_provider)
+    engine = client.app.state.engine
+    call_id = usage_service.new_call_id()
+    with engine.begin() as conn:
+        reservation = usage_service.reserve_monthly_budget(
+            conn,
+            3,
+            160,
+            None,
+            150,
+            model="test",
+            purpose="draft",
+            call_id=call_id,
+        )
+    error = {"timeout": requests.Timeout, "bad_response": KeyError, "retry_over_budget": BudgetExceededError}[
+        scenario
+    ]
+    with pytest.raises(error):
+        chat(
+            "https://example.invalid",
+            "test",
+            None,
+            "sys",
+            "user",
+            tenant_id=3,
+            engine=engine,
+            reservation=reservation,
+            call_id=call_id,
+            monthly_limit=160,
+            max_output_tokens=79,
+            retries=1,
+        )
+    assert calls == [79]
+    row = client.get("/api/v1/usage/unresolved").json()["items"][0]
+    assert row["total_tokens"] == 150 and row["call_id"] == call_id
+    path = f"/api/v1/usage/{reservation}/reconcile"
+    with TestClient(client.app, follow_redirects=False) as other:
+        register(other, "other@example.org", "另一企业")
+        assert other.get("/api/v1/usage/unresolved").json()["items"] == []
+        assert post(other, path, prompt_tokens=0, completion_tokens=0).status_code == 409
+    assert post(client, path, prompt_tokens=-1, completion_tokens=2).status_code == 400
+    assert post(client, path, prompt_tokens=10, completion_tokens=2).status_code == 200
+    assert post(client, path, prompt_tokens=0, completion_tokens=0).status_code == 409
+    usage = client.get("/api/v1/usage").json()
+    assert usage["unknown_reservations"] == 0 and usage["total_tokens"] == 12
+    assert db_one(client, "SELECT count(*) AS n FROM audit_log WHERE action='usage_reconcile'")["n"] == 1

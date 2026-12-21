@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from sqlalchemy import and_, case, func, insert, select, update
+from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import FormData
 
@@ -18,6 +18,7 @@ from ai_sales.core.context import (
     form_file,
     form_int,
     form_str,
+    get_ctx,
     get_guest_ctx,
     require_csrf,
     require_roles,
@@ -43,7 +44,12 @@ from ai_sales.db.tables import (
     message,
     task,
 )
-from ai_sales.schemas import ExecutionsResponse
+from ai_sales.schemas import (
+    DraftHistoryResponse,
+    ExecutionsResponse,
+    FeedbackResponse,
+    WorkbenchMetricsResponse,
+)
 from ai_sales.services.ai.gateway import models
 from ai_sales.services.ai.policy import INTENTS
 from ai_sales.services.audit import record_audit_ctx
@@ -63,8 +69,58 @@ from ai_sales.services.crm import (
 )
 from ai_sales.services.delivery import enqueue
 from ai_sales.services.integrations import enqueue_event
+from ai_sales.services.workbench import (
+    capture_snapshot,
+    draft_diff,
+    feedback_metrics,
+    record_feedback,
+    task_history,
+    task_snapshots,
+)
 
 router = APIRouter(tags=["Workspace"])
+
+
+def _search_condition(q: str):
+    term = q.strip()[:100]
+    if not term:
+        return None
+    escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    needle = f"%{escaped}%"
+    return or_(
+        *[
+            func.lower(func.coalesce(column, "")).like(needle, escape="\\")
+            for column in (
+                customer.c.company,
+                customer.c.contact,
+                customer.c.email,
+                customer.c.note,
+            )
+        ]
+    )
+
+
+def _owned_task_row(
+    conn: Any, ctx: RequestContext, tid: int, *, include_blocked: bool = False
+) -> dict[str, Any]:
+    if ctx.role == "manager":
+        raise NotFoundError()
+    stmt = (
+        select(task, customer.c.id.label("cid"), customer.c.email, customer.c.company)
+        .select_from(
+            task.join(
+                customer,
+                and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
+            )
+        )
+        .where(task.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner, task.c.id == tid)
+    )
+    if not include_blocked:
+        stmt = stmt.where(customer.c.blocked == 0)
+    row = conn.execute(stmt).mappings().first()
+    if not row:
+        raise NotFoundError()
+    return dict(row)
 
 MODEL_SCENARIOS = {
     "quote": (
@@ -89,7 +145,10 @@ MODEL_SCENARIOS = {
 
 
 @router.get("/api/v1/workspace")
-def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, Any]:
+def workspace_state(
+    ctx: RequestContext = Depends(get_guest_ctx),
+    q: str = Query(default="", max_length=100),
+) -> dict[str, Any]:
     if ctx.role == "guest":
         return {
             "role": "guest",
@@ -124,6 +183,10 @@ def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, A
         "timezone": ctx.timezone,
         "model": ctx.agent["model"],
         "revision": ctx.agent["revision"],
+        "prompt_version": str(ctx.agent.get("prompt_version") or "v1"),
+        "previous_model": str(ctx.agent.get("previous_model") or ""),
+        "previous_prompt_version": str(ctx.agent.get("previous_prompt_version") or ""),
+        "query": q.strip(),
         "models": models(ctx) if ctx.role == "admin" else [],
         "rpm": ctx.app.state.model_rpm if ctx.redis is not None else None,
         "agent_goals": {k: v[0] for k, v in INTENTS.items()},
@@ -143,6 +206,15 @@ def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, A
         .mappings()
         .one()
     )
+    task_filters = [
+        customer.c.tenant_id == ctx.tenant,
+        customer.c.owner == ctx.owner,
+        customer.c.blocked == 0,
+        task.c.state == "pending",
+    ]
+    search = _search_condition(q)
+    if search is not None:
+        task_filters.append(search)
     tasks = (
         ctx.conn.execute(
             select(
@@ -160,6 +232,8 @@ def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, A
                 insight.c.source,
                 insight.c.recommendation,
                 article.c.title.label("citation"),
+                article.c.source.label("citation_source"),
+                article.c.updated_at.label("citation_updated_at"),
             )
             .select_from(
                 task.join(
@@ -174,12 +248,7 @@ def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, A
                     and_(article.c.id == citation.c.article_id, article.c.tenant_id == task.c.tenant_id),
                 )
             )
-            .where(
-                customer.c.tenant_id == ctx.tenant,
-                customer.c.owner == ctx.owner,
-                customer.c.blocked == 0,
-                task.c.state == "pending",
-            )
+            .where(*task_filters)
             .order_by(customer.c.due, task.c.id)
         )
         .mappings()
@@ -195,22 +264,28 @@ def workspace_state(ctx: RequestContext = Depends(get_guest_ctx)) -> dict[str, A
 def home(
     ctx: RequestContext = Depends(require_sales_home),
     task_id: int | None = Query(default=None, alias="task"),
+    q: str = Query(default="", max_length=100),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=500),
 ):
     offset = (page - 1) * page_size
+    search = _search_condition(q)
+    customer_filters = [
+        customer.c.tenant_id == ctx.tenant,
+        customer.c.owner == ctx.owner,
+    ]
+    if search is not None:
+        customer_filters.append(search)
     total_customers = int(
         ctx.conn.execute(
-            select(func.count())
-            .select_from(customer)
-            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            select(func.count()).select_from(customer).where(*customer_filters)
         ).scalar()
         or 0
     )
     customers_rows = (
         ctx.conn.execute(
             select(customer)
-            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .where(*customer_filters)
             .order_by(customer.c.due, customer.c.id)
             .limit(page_size)
             .offset(offset)
@@ -218,6 +293,18 @@ def home(
         .mappings()
         .all()
     )
+    task_filters = [
+        customer.c.tenant_id == ctx.tenant,
+        customer.c.owner == ctx.owner,
+        task.c.state == "pending",
+    ]
+    message_filters = [
+        customer.c.tenant_id == ctx.tenant,
+        customer.c.owner == ctx.owner,
+    ]
+    if search is not None:
+        task_filters.append(search)
+        message_filters.append(search)
     tasks_rows = (
         ctx.conn.execute(
             select(
@@ -231,6 +318,8 @@ def home(
                 insight.c.recommendation,
                 insight.c.source,
                 article.c.title.label("citation"),
+                article.c.source.label("citation_source"),
+                article.c.updated_at.label("citation_updated_at"),
                 article.c.content.label("excerpt"),
             )
             .select_from(
@@ -246,11 +335,7 @@ def home(
                     and_(customer.c.tenant_id == task.c.tenant_id, customer.c.id == task.c.customer_id),
                 )
             )
-            .where(
-                customer.c.tenant_id == ctx.tenant,
-                customer.c.owner == ctx.owner,
-                task.c.state == "pending",
-            )
+            .where(*task_filters)
             .order_by(customer.c.due, task.c.id)
         )
         .mappings()
@@ -270,7 +355,7 @@ def home(
                     and_(task.c.customer_id == customer.c.id, customer.c.tenant_id == task.c.tenant_id),
                 )
             )
-            .where(customer.c.tenant_id == ctx.tenant, customer.c.owner == ctx.owner)
+            .where(*message_filters)
             .order_by(message.c.id.desc())
             .limit(page_size)
             .offset(offset)
@@ -287,6 +372,7 @@ def home(
         messages=messages_rows,
         active=current,
         today=today_iso(ctx.timezone),
+        query=q.strip(),
         pagination=pagination_meta(page=page, page_size=page_size, total=total_customers),
     )
 
@@ -538,24 +624,50 @@ def save_task_draft(
             "unknown",
         ):
             raise ConflictError("已发送或待核对的任务不能改稿")
-        updated = conn.execute(
-            update(task)
-            .where(
-                task.c.id == tid,
-                task.c.tenant_id == ctx.tenant,
-                task.c.version == expected_version,
-                task.c.state.in_(("pending", "approved", "simulated")),
+        # The worker locks delivery independently of the tenant advisory lock.
+        # Cancel only a still-queued row, then recheck after any competing claim.
+        # Raising below rolls back both the cancellation and invalidation.
+        invalidate_task_approvals(conn, ctx.tenant, tid, reason="draft_edited")
+        status = conn.execute(
+            select(delivery.c.status).where(delivery.c.task_id == tid).with_for_update()
+        ).scalar_one_or_none()
+        if status not in (None, "cancelled", "failed"):
+            raise ConflictError("投递状态已变更，请刷新发件箱核对")
+        try:
+            updated = conn.execute(
+                update(task)
+                .where(
+                    task.c.id == tid,
+                    task.c.tenant_id == ctx.tenant,
+                    task.c.version == expected_version,
+                    task.c.state.in_(("pending", "approved", "simulated")),
+                )
+                .values(
+                    subject=subject,
+                    body=body,
+                    state="pending",
+                    version=task.c.version + 1,
+                )
             )
-            .values(
-                subject=subject,
-                body=body,
-                state="pending",
-                version=task.c.version + 1,
-            )
-        )
+        except IntegrityError as exc:
+            # A scan can already have created a replacement pending task.
+            if "one_pending" not in str(exc.orig) and "task.tenant_id, task.customer_id" not in str(exc.orig):
+                raise
+            raise ConflictError("该客户已有新的待审批任务，请编辑最新任务") from exc
         if not updated.rowcount:
             raise ConflictError("任务已变更，请返回工作台刷新")
-        invalidate_task_approvals(conn, ctx.tenant, tid, reason="draft_edited")
+        next_version = int(expected_version) + 1
+        capture_snapshot(
+            conn,
+            ctx.tenant,
+            tid,
+            next_version,
+            kind="saved",
+            subject=subject,
+            body=body,
+            source="manual",
+            author=ctx.owner,
+        )
         record_audit_ctx(
             ctx,
             conn,
@@ -697,6 +809,17 @@ def approve_task(
         except IntegrityError as exc:
             # Concurrent double-click: only one approval version may exist.
             raise ConflictError("该审批版本已提交，请刷新发件箱") from exc
+        capture_snapshot(
+            conn,
+            ctx.tenant,
+            tid,
+            new_version,
+            kind="approved",
+            subject=subject,
+            body=body,
+            source="approved",
+            author=ctx.owner,
+        )
 
         if ctx.flow["live"]:
             enqueue(
@@ -760,6 +883,123 @@ def approve_task(
         )
     flash(ctx.request, f"已模拟发送并写入档案，{ctx.flow['gap']} 天后再次提醒。未实际外发。")
     return redirect_or_json(ctx, "/")
+
+
+@router.get("/api/v1/tasks/{tid}/history", response_model=DraftHistoryResponse)
+def get_task_history(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+):
+    _owned_task_row(ctx.conn, ctx, tid)
+    return task_history(ctx.conn, ctx.tenant, tid)
+
+
+@router.post("/api/v1/tasks/{tid}/diff")
+def diff_task_draft(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    row = _owned_task_row(ctx.conn, ctx, tid)
+    subject = form_str(form, "subject", default=str(row["subject"]), strip=False)
+    body = form_str(form, "body", default=str(row["body"]), strip=False)
+    if len(subject) + len(body) > 100_000:
+        raise BadRequestError("草稿超过 10 万字，请精简后再比较差异")
+    snapshots = task_snapshots(ctx.conn, ctx.tenant, tid)
+    generated = next((s for s in reversed(snapshots) if s["kind"] == "generated"), None)
+    baseline = (
+        {
+            "id": generated["id"],
+            "subject": generated["subject"],
+            "body": generated["body"],
+            "kind": generated["kind"],
+            "version": generated["version"],
+        }
+        if generated
+        else {
+            "id": None,
+            "subject": row["subject"],
+            "body": row["body"],
+            "kind": "current",
+            "version": row["version"],
+        }
+    )
+    current = {"subject": subject, "body": body}
+    return {"baseline": baseline, "current": current, "diff": draft_diff(baseline, current)}
+
+
+@router.post("/api/v1/tasks/{tid}/feedback", response_model=FeedbackResponse)
+def record_task_feedback(
+    tid: int,
+    ctx: RequestContext = Depends(require_sales_member),
+    form: FormData = Depends(require_csrf),
+):
+    verdict = form_str(form, "verdict")
+    feedback_type = form_str(form, "feedback_type", default="")
+    reason = form_str(form, "reason", default="", strip=False)
+    with ctx.write_tx() as conn:
+        row = _owned_task_row(conn, ctx, tid, include_blocked=True)
+        actor_id = (
+            int(ctx.user["id"]) if ctx.user and ctx.user.get("id") is not None else None
+        )
+        item = record_feedback(
+            conn,
+            tenant_id=ctx.tenant,
+            task_id=tid,
+            customer_id=int(row["cid"]),
+            actor=ctx.owner,
+            actor_id=actor_id,
+            verdict=verdict,
+            feedback_type=feedback_type,
+            reason=reason,
+        )
+        message = "反馈已记录。"
+        if feedback_type == "unsubscribed":
+            record_unsubscribe(
+                conn,
+                ctx.tenant,
+                str(row["email"]),
+                reason=reason or "销售记录客户退订",
+                source="sales_feedback",
+            )
+            message = "反馈已记录，客户已加入退订并停止后续外联。"
+        elif verdict in ("rejected", "manual") and row["state"] == "pending":
+            conn.execute(
+                update(task)
+                .where(
+                    task.c.tenant_id == ctx.tenant,
+                    task.c.id == tid,
+                    task.c.state == "pending",
+                )
+                .values(state="cancelled")
+            )
+            invalidate_task_approvals(
+                conn,
+                ctx.tenant,
+                tid,
+                reason="agent_rejected" if verdict == "rejected" else "manual_followup",
+            )
+            message = (
+                "已拒绝该建议并取消待审草稿。"
+                if verdict == "rejected"
+                else "已转为手动跟进并取消待审草稿。"
+            )
+        elif verdict in ("rejected", "manual"):
+            message = "反馈已记录。"
+        record_audit_ctx(
+            ctx,
+            conn,
+            "task_feedback",
+            resource=f"task:{tid}",
+            detail=f"verdict={verdict} type={feedback_type or 'none'}",
+        )
+    return {"item": item, "message": message}
+
+
+@router.get("/api/v1/workbench/metrics", response_model=WorkbenchMetricsResponse)
+def workbench_metrics(ctx: RequestContext = Depends(get_ctx)):
+    owner = None if ctx.role in ("admin", "manager") else ctx.owner
+    return feedback_metrics(ctx.conn, ctx.tenant, owner)
 
 
 @router.get("/api/v1/executions", response_model=ExecutionsResponse)

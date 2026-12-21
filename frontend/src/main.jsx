@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./ui.css";
-import { App, roles } from "./common";
+import { App, roles, fetchJson } from "./common";
 import { Models } from "./models";
-import { Copilot, DraftReview } from "./copilot";
+import { Copilot, DraftReview, DraftDiff, FeedbackBox } from "./copilot";
 import { Dashboard, Customers, Deals, Profile, Outbox } from "./sales";
 import { Team, Knowledge, Platform, Billing, Login } from "./admin";
 import { Governance, Integrations } from "./governance";
@@ -57,6 +57,7 @@ function Editor({ item, data, run, busy }) {
   const [subject, title] = useState(item.subject);
   const [body, write] = useState(item.body);
   const [confirmed, check] = useState(false);
+  useEffect(() => { check(false); }, [data]);
   const [review, setReview] = useState(null);
   const draft = { version: item.version, subject, body };
   function reviewed(issues) {
@@ -206,6 +207,8 @@ function Editor({ item, data, run, busy }) {
           {data.live ? "批准并提交真实邮件" : "批准并模拟发送"} →
         </button>
       </div>
+      <DraftDiff item={item} draft={{subject, body}} />
+      <FeedbackBox taskId={item.id} />
     </section>
   );
 }
@@ -235,9 +238,27 @@ const pages = {
 function Inbox({ data, run, busy }) {
   const [search, filter] = useState("");
   const [id, pick] = useState(Number(location.hash.split("task=")[1]));
+  const [serverTasks, setServerTasks] = useState(null);
   const tasks = data.tasks || [];
-  const visible = tasks.filter((t) =>
-    [t.company, t.contact, t.email]
+  useEffect(() => {
+    const term = search.trim();
+    if (!term) {
+      setServerTasks(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetchJson("workspace?q=" + encodeURIComponent(term), { signal: controller.signal })
+        .then((res) => setServerTasks(res.tasks || []))
+        .catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [search, data]);
+  const visible = (serverTasks ?? tasks).filter((t) =>
+    [t.company, t.contact, t.email, t.note]
       .join(" ")
       .toLowerCase()
       .includes(search.toLowerCase()),
@@ -269,7 +290,10 @@ function Inbox({ data, run, busy }) {
             type="search"
             placeholder="搜索公司、联系人或邮箱…"
             value={search}
-            onChange={(e) => filter(e.target.value)}
+            onChange={(e) => {
+              filter(e.target.value);
+              if (!e.target.value.trim()) setServerTasks(null);
+            }}
           />
           <div className="queue-list">
             {visible.map((t) => (
@@ -482,6 +506,8 @@ function Studio() {
       } else if (path === "import") location.hash = "customers";
       else if (path === "deals" && result.location?.startsWith("/profile/"))
         location.hash = result.location.slice(1);
+      else if (state.key === "outbox" && /^tasks\/\d+\/draft$/.test(path))
+        location.hash = "desk?task=" + path.split("/")[1];
       else if (result.location === "/outbox") location.hash = "outbox";
       await load(result.message);
     } catch (e) {

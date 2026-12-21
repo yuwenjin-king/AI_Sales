@@ -14,19 +14,21 @@ from ai_sales.core.context import (
     require_csrf,
     require_roles,
 )
-from ai_sales.core.errors import BadRequestError, ForbiddenError, NotFoundError
-from ai_sales.db.tables import workspace
+from ai_sales.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from ai_sales.db.tables import llm_usage, workspace
+from ai_sales.evals.runner import run_evals
 from ai_sales.schemas import (
     ApiTokenCreateResponse,
     ApiTokenListResponse,
     AuditLogResponse,
+    EvalReportResponse,
     MessageResponse,
     UsageSummaryResponse,
     WebhookCreateResponse,
     WebhookListResponse,
     WebhookTestResponse,
 )
-from ai_sales.services.ai.usage import usage_summary
+from ai_sales.services.ai.usage import refresh_reservation_metrics, usage_summary
 from ai_sales.services.audit import query_audit, record_audit_ctx
 from ai_sales.services.integrations import (
     WEBHOOK_EVENTS,
@@ -41,6 +43,17 @@ from ai_sales.services.integrations import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Governance"])
+
+
+@router.get("/evals/report", response_model=EvalReportResponse)
+def eval_report(ctx: RequestContext = Depends(require_roles("admin", "manager"))):
+    """Return the deterministic offline evaluation report and model comparison status."""
+    report = run_evals()
+    return {
+        "report": report,
+        "comparison": report["comparison"],
+        "release_gates": report["release_gates"],
+    }
 
 
 @router.get("/audit", response_model=AuditLogResponse)
@@ -104,6 +117,69 @@ def get_llm_usage(
             return usage_summary(ctx.conn, target_tenant, tz_name=tz_name, monthly_limit=monthly_limit)
 
     return usage_summary(ctx.conn, target_tenant, tz_name=tz_name, monthly_limit=monthly_limit)
+
+
+@router.get("/usage/unresolved")
+def unresolved_usage(ctx: RequestContext = Depends(require_roles("admin"))):
+    rows = ctx.conn.execute(
+        select(
+            llm_usage.c.id,
+            llm_usage.c.model,
+            llm_usage.c.call_id,
+            llm_usage.c.created_at,
+            llm_usage.c.total_tokens,
+            llm_usage.c.purpose,
+        )
+        .where(llm_usage.c.tenant_id == ctx.tenant, llm_usage.c.status == "unknown")
+        .order_by(llm_usage.c.id)
+        .limit(50)
+    )
+    return {"items": [dict(row) for row in rows.mappings()]}
+
+
+@router.post("/usage/{usage_id}/reconcile", response_model=MessageResponse)
+def reconcile_usage(
+    usage_id: int,
+    ctx: RequestContext = Depends(require_roles("admin")),
+    form: FormData = Depends(require_csrf),
+):
+    if getattr(ctx.request.state, "api_token_auth", False):
+        raise ForbiddenError()
+    prompt = form_int(form, "prompt_tokens")
+    completion = form_int(form, "completion_tokens")
+    if (
+        prompt is None
+        or completion is None
+        or min(prompt, completion) < 0
+        or prompt + completion > 100_000_000
+    ):
+        raise BadRequestError("请按供应商账单填写输入和输出 Token 数")
+    with ctx.write_tx() as conn:
+        changed = conn.execute(
+            update(llm_usage)
+            .where(
+                llm_usage.c.tenant_id == ctx.tenant,
+                llm_usage.c.id == usage_id,
+                llm_usage.c.status == "unknown",
+            )
+            .values(
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                total_tokens=prompt + completion,
+                status="reconciled",
+            )
+        )
+        if not changed.rowcount:
+            raise ConflictError("记录已处理或不可用，请刷新后重试")
+        record_audit_ctx(
+            ctx,
+            conn,
+            "usage_reconcile",
+            resource=f"llm_usage:{usage_id}",
+            detail=f"prompt={prompt} completion={completion}",
+        )
+        refresh_reservation_metrics(conn, ctx.tenant)
+    return {"message": "已按账单核对，额度计入原调用月份。"}
 
 
 @router.post("/usage/budget", response_model=MessageResponse)

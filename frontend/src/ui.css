@@ -1483,3 +1483,38 @@ progress {
     width: 180px;
   }
 }
+
+.followup-review {
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+.plan-memory,
+.followup-review form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.plan-memory + .plan-memory {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.plan-memory select {
+  width: auto;
+}
+
+.plan-memory textarea {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.followup-review label {
+  flex: 1 1 185px;
+  margin: 0;
+}
